@@ -32,7 +32,7 @@
     stack(spacing: 1.3mm, blk(14mm, a), blk(10mm, a.lighten(35%)), blk(18mm, white.transparentize(30%)))
   })
   if cfg.logo != none {
-    place(top + right, dx: -22mm, dy: 22mm, box(height: 12mm, image(cfg.logo, height: 12mm)))
+    place(top + right, dx: -22mm, dy: 22mm, box(height: 12mm, td-logo(cfg, 12mm)))
   }
   place(top + left, dx: 25mm, dy: 74mm, block(width: 158mm, {
     set par(justify: false, leading: 0.32em, spacing: 0pt)

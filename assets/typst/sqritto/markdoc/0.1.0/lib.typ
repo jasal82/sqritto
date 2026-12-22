@@ -193,7 +193,12 @@
   ))
 }
 
-#let ts-math(code) = math.equation(block: true, eval(code, mode: "math"))
+/// Ohne eigenen Alternativtext dient die Formel in Typst-Schreibweise (wie in HTML).
+#let ts-math(code, alt: none) = math.equation(
+  block: true,
+  alt: if alt in (none, "") { code } else { alt },
+  eval(code, mode: "math"),
+)
 
 // ---------------------------------------------------------------------------
 // Standard-Dokument (wird von Layout-Vorlagen überschrieben)

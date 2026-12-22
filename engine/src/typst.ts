@@ -17,7 +17,12 @@ export interface TypstCtx {
   links: LinkResolver;
   components: Map<string, ComponentDef>;
   warn(message: string, line?: number): void;
-  assets: Set<string>;
+  /** Vermerkt eine eingebundene Datei (`shown`: Schreibweise in der Quelle). */
+  useFile(path: string, shown: string): void;
+  /** Vermerkt eine verlinkte Datei (z. B. einen Anhang). */
+  linkFile(path: string, href: string): void;
+  /** Prüft den Alternativtext eines Bilds, falls die Ausgabe ihn verlangt. */
+  checkAlt(alt: unknown, src: string): void;
 }
 
 const TEXT_SPECIAL = /[\\#*_`$@<>[\]~/]/g;
@@ -210,7 +215,7 @@ function imagePath(src: string, ctx: TypstCtx): string | null {
   if (isExternalUrl(src) || src.startsWith('data:')) return null;
   const clean = decodeURI(src.split(/[?#]/)[0]);
   const path = resolveDocPath(ctx.pagePath, clean);
-  ctx.assets.add(path);
+  ctx.useFile(path, src);
   return '/' + path;
 }
 
@@ -229,6 +234,7 @@ function renderFigure(img: Tag, ctx: TypstCtx): string {
     );
     return `#ts-missing-image(${tsStr(src)}, alt: ${tsStr(alt)})`;
   }
+  ctx.checkAlt(alt, src);
   const args = [`path(${tsStr(path)})`, `alt: ${tsStr(alt)}`];
   if (title) args.push(`caption: [${escText(title)}]`);
   if (width) args.push(`width: ${typstLength(width)}`);
@@ -326,7 +332,8 @@ function renderFence(tag: Tag): string {
   const a = tag.attributes;
   const code = String(a.content ?? '');
   const lang = String(a.language ?? '');
-  if (lang === 'math') return `#ts-math(${tsStr(code)})`;
+  // `alt` nur bei Angabe übergeben: Vorlagen können `ts-math(code)` überschreiben.
+  if (lang === 'math') return `#ts-math(${tsStr(code)}${a.alt ? `, alt: ${tsStr(String(a.alt))}` : ''})`;
   if ((lang === 'typst' || lang === 'typ') && a.render) {
     // Typst-Code direkt einbetten (eigener Gültigkeitsbereich).
     return `#[
@@ -351,6 +358,7 @@ function componentArgs(tag: Tag, def: ComponentDef, ctx: TypstCtx): string[] {
         if (ctx.links.hasLabel(label)) args.push(`${tsKey(key)}: <${label}>`);
         else ctx.warn(ui(`Verweisziel „${v}“ wurde nicht gefunden.`, `Link target “${v}” was not found.`));
       } else {
+        if (target.kind === 'file') ctx.linkFile(target.path, v);
         args.push(`${tsKey(key)}: ${tsStr(v)}`);
       }
       continue;
@@ -358,6 +366,7 @@ function componentArgs(tag: Tag, def: ComponentDef, ctx: TypstCtx): string[] {
     if (a.asset && typeof v === 'string' && v) {
       const p = imagePath(v, ctx);
       if (p) {
+        if (def.attributes?.alt) ctx.checkAlt(tag.attributes.alt, v);
         args.push(`${tsKey(key)}: path(${tsStr(p)})`);
         continue;
       }
@@ -412,8 +421,10 @@ function renderInline(node: RenderableTreeNode, ctx: TypstCtx): string {
     case 'a':
       return renderLink(node, kids(), ctx);
     case 'img': {
-      const path = imagePath(String(node.attributes.src ?? ''), ctx);
+      const src = String(node.attributes.src ?? '');
+      const path = imagePath(src, ctx);
       if (!path) return escText(String(node.attributes.alt ?? ''));
+      ctx.checkAlt(node.attributes.alt, src);
       return `#ts-inline-image(path(${tsStr(path)}), alt: ${tsStr(String(node.attributes.alt ?? ''))});`;
     }
     case 'span':
@@ -439,5 +450,6 @@ function renderLink(tag: Tag, inner: string, ctx: TypstCtx): string {
     return `#ts-broken-link[${text}];`;
   }
   // Datei-Link (z. B. PDF-Anhang im assets-Ordner): als Text mit Pfad.
+  ctx.linkFile(target.path, href);
   return `#link(${tsStr(collapseWs(href))})[${text}];`;
 }

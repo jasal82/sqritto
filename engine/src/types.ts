@@ -92,6 +92,8 @@ export interface BuildInput {
   /** Vorschau: `data-line`-Attribute für Scroll-Synchronisation ausgeben. */
   preview?: boolean;
   site?: SiteOptions;
+  /** Bilder ohne Alternativtext melden (PDF/UA verlangt ihn). */
+  requireAlt?: 'warning' | 'error';
 }
 
 export interface Heading {
@@ -136,6 +138,11 @@ export interface Diagnostic {
   level: DiagnosticLevel;
   message: string;
   source: 'markdoc' | 'typst' | 'engine';
+  /**
+   * Fehlende Datei oder ungültige Formel: Typst meldet das beim Erzeugen des
+   * PDFs auch selbst. Der Host zeigt die Meldung nur, wenn das ausbleibt.
+   */
+  fallback?: boolean;
 }
 
 /** Zuordnung generierter Typst-Zeilen zu Markdoc-Quellzeilen. */

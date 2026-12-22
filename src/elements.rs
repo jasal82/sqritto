@@ -21,7 +21,7 @@ use crate::components::{self, ComponentDef, ComponentSource};
 use crate::engine::Engine;
 use crate::manifest::Manifest;
 use crate::project::{
-    Diagnostic, Document, GENERATED_MAIN, MapCtx, collect_pages, convert_diagnostic, dedup_diagnostics, markdoc_variables,
+    Diagnostic, Document, GENERATED_MAIN, MapCtx, add_fallbacks, collect_pages, convert_diagnostic, dedup_diagnostics, markdoc_variables,
     typst_header,
 };
 use crate::world::{DocWorld, inputs_from};
@@ -154,6 +154,7 @@ impl Document {
             "preview": false,
         });
         let output = Engine::global().build(&input, Some(self.root.clone()))?;
+        let mut fallbacks = Vec::new();
         for d in &output.diagnostics {
             let severity = match d.level.as_str() {
                 "error" => "error",
@@ -161,7 +162,8 @@ impl Document {
                 _ => "info",
             };
             let source = if d.source == "markdoc" { "markdoc" } else { "engine" };
-            diagnostics.push(diag(d.path.clone(), d.line, d.column, severity, d.message.clone(), source));
+            let list = if d.fallback { &mut fallbacks } else { &mut diagnostics };
+            list.push(diag(d.path.clone(), d.line, d.column, severity, d.message.clone(), source));
         }
 
         let html = want_html.then(|| {
@@ -224,6 +226,7 @@ impl Document {
             None
         };
 
+        add_fallbacks(&mut diagnostics, fallbacks);
         // Fundstellen im Beispiel als „Beispiel“ ausweisen.
         for d in &mut diagnostics {
             if d.path == page_path {

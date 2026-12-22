@@ -16,6 +16,7 @@ import {
   refreshManifest,
   refreshTree,
   reloadFromDisk,
+  resync,
   saveAndCompile,
   setPanels,
   useEditor,
@@ -30,7 +31,7 @@ import { ProblemsPanel } from './ProblemsPanel';
 import { GitPanel } from './GitPanel';
 import { CommandPalette, type PaletteMode } from './CommandPalette';
 import { DocSettingsDialog } from './DocSettingsDialog';
-import { api } from '../../lib/api';
+import { api, clientId } from '../../lib/api';
 
 function usePersistentNumber(key: string, initial: number) {
   const [v, setV] = useState(() => {
@@ -113,14 +114,15 @@ export default function EditorPage({ id, initialFile }: { id: string; initialFil
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // Änderungen von außen (anderer Editor, git pull …)
+  // Änderungen von außen (anderes Fenster, anderer Editor, git pull …)
   useServerEvents((e) => {
-    if (e.type !== 'files-changed' || e.id !== id) return;
+    if (e.type === 'reconnected') return void resync();
+    if (e.type !== 'files-changed' || e.id !== id || e.origin === clientId) return;
     void refreshTree();
     let recompile = false;
     for (const p of e.paths) {
       void reloadFromDisk(p);
-      if (isManifest(p)) void refreshManifest();
+      if (isManifest(p)) void refreshManifest().catch(() => undefined);
       if (p.startsWith('components/')) void refreshComponents();
       recompile = true;
     }

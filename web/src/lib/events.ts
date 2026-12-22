@@ -1,8 +1,12 @@
 import { useEffect, useRef } from 'react';
+import { clientId } from './api';
 
 export type ServerEvent =
-  | { type: 'files-changed'; id: string; paths: string[] }
-  | { type: 'library-changed' };
+  /** `origin`: Fenster, das selbst geschrieben hat; fehlt bei Änderungen von außerhalb. */
+  | { type: 'files-changed'; id: string; paths: string[]; origin?: string }
+  | { type: 'library-changed' }
+  /** Verbindung wiederhergestellt: Meldungen können fehlen (kommt nicht vom Server). */
+  | { type: 'reconnected' };
 
 type Handler = (e: ServerEvent) => void;
 
@@ -11,7 +15,12 @@ let source: EventSource | null = null;
 
 function ensure() {
   if (source) return;
-  source = new EventSource('/api/events');
+  source = new EventSource(`/api/events?client=${clientId}`);
+  let opened = false;
+  source.onopen = () => {
+    if (opened) handlers.forEach((h) => h({ type: 'reconnected' }));
+    opened = true;
+  };
   source.onmessage = (msg) => {
     try {
       const ev = JSON.parse(msg.data) as ServerEvent;

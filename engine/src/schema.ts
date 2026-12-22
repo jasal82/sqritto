@@ -96,6 +96,7 @@ export function buildNodes(): Config['nodes'] {
         filename: { type: String },
         lines: { type: Boolean },
         render: { type: Boolean },
+        alt: { type: String },
       },
       transform(node, config) {
         const ctx = ctxOf(config);
@@ -113,6 +114,7 @@ export function buildNodes(): Config['nodes'] {
               title: attrs.title ?? attrs.filename,
               lines: attrs.lines ?? false,
               render: attrs.render ?? false,
+              alt: attrs.alt,
             },
             node,
             ctx,

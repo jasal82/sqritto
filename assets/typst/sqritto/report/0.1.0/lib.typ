@@ -14,14 +14,14 @@
 //   logo: path | none, paper, organization, classification/confidential,
 //   doctype (Überzeile, Standard „Bericht“), chapter-pagebreak (false)
 
-#import "@sqritto/techdoc:0.1.0": td-config, td-labels, td-small-caps, td-meta-grid, td-toc, td-ink, td-text, td-muted, td-border
+#import "@sqritto/techdoc:0.1.0": td-config, td-labels, td-small-caps, td-meta-grid, td-logo, td-toc, td-ink, td-text, td-muted, td-border
 #import "@sqritto/markdoc:0.1.0": *
 
 #let rp-cover(cfg) = page(margin: 0pt, header: none, footer: none, numbering: none, {
   let a = cfg.accent
   place(top + left, rect(width: 14mm, height: 100%, fill: a))
   place(top + left, dx: 34mm, dy: 30mm, {
-    if cfg.logo != none { box(height: 12mm, image(cfg.logo, height: 12mm)) }
+    if cfg.logo != none { box(height: 12mm, td-logo(cfg, 12mm)) }
   })
   place(top + left, dx: 34mm, dy: 96mm, block(width: 150mm, {
     set par(justify: false, leading: 0.34em, spacing: 0pt)

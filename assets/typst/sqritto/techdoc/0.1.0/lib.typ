@@ -120,6 +120,13 @@
   )
 }
 
+/// Logo mit Alternativtext (für PDF/UA vorgeschrieben).
+#let td-logo(cfg, height) = image(
+  cfg.logo,
+  height: height,
+  alt: if type(cfg.organization) == str { "Logo: " + cfg.organization } else { "Logo" },
+)
+
 /// Titelseite der technischen Dokumentation.
 #let td-cover(cfg) = page(margin: 0pt, header: none, footer: none, numbering: none, {
   let a = cfg.accent
@@ -131,7 +138,7 @@
   // Kopf: Logo und Herausgeber
   place(top + left, dx: 25mm, dy: 24mm, {
     if cfg.logo != none {
-      box(height: 13mm, image(cfg.logo, height: 13mm))
+      box(height: 13mm, td-logo(cfg, 13mm))
       if cfg.organization != none { h(4mm) }
     }
     if cfg.organization != none {
@@ -206,7 +213,7 @@
       columns: (1fr, auto),
       align: (left + bottom, right + bottom),
       {
-        if cfg.logo != none { box(height: 8pt, baseline: 1pt, image(cfg.logo, height: 8pt)); h(5pt) }
+        if cfg.logo != none { box(height: 8pt, baseline: 1pt, td-logo(cfg, 8pt)); h(5pt) }
         text(weight: "medium", fill: td-text, cfg.title)
       },
       chapter,

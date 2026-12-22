@@ -14,20 +14,15 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
-import { EditorView } from '@codemirror/view';
-import { EditorState } from '@codemirror/state';
-import { MergeView } from '@codemirror/merge';
 import { api } from '../../lib/api';
 import { dateTime, relativeTime, basename } from '../../lib/format';
 import { t } from '../../lib/i18n';
 import { toast, useApp } from '../../lib/store';
 import type { BranchInfo, CommitFile, CommitInfo, FileChange, RepoStatus } from '../../lib/types';
 import { Button, confirm, Dialog, Empty, IconButton, Kbd, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, prompt } from '../../ui';
-import { editorTheme, highlight } from '../../editor/theme';
-import { markdown } from '@codemirror/lang-markdown';
-import { typstStreamLanguage } from '../../editor/typst';
+import { DiffView } from './DiffView';
 import { compileNow, refreshTree, reloadFromDisk, saveNow, useEditor } from './store';
 
 // ---------------------------------------------------------------------------
@@ -549,7 +544,6 @@ function SyncView({ id, status }: { id: string; status: RepoStatus }) {
 // ---------------------------------------------------------------------------
 
 function DiffDialog({ id, target, onClose }: { id: string; target: { path: string; commit?: string } | null; onClose: () => void }) {
-  const host = useRef<HTMLDivElement>(null);
   const [data, setData] = useState<{ old: string; new: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -562,26 +556,6 @@ function DiffDialog({ id, target, onClose }: { id: string; target: { path: strin
       .then(setData)
       .catch((e) => setError(e.message));
   }, [id, target?.path, target?.commit]);
-
-  const lang = useMemo(() => {
-    if (!target) return [];
-    if (/\.(mdoc|md)$/.test(target.path)) return [markdown()];
-    if (target.path.endsWith('.typ')) return [typstStreamLanguage];
-    return [];
-  }, [target?.path]);
-
-  useEffect(() => {
-    if (!data || !host.current) return;
-    const ext = [editorTheme, highlight, EditorView.editable.of(false), EditorState.readOnly.of(true), EditorView.lineWrapping, ...lang];
-    const mv = new MergeView({
-      a: { doc: data.old, extensions: ext },
-      b: { doc: data.new, extensions: ext },
-      parent: host.current,
-      collapseUnchanged: { margin: 3, minSize: 6 },
-      gutter: true,
-    });
-    return () => mv.destroy();
-  }, [data, lang]);
 
   return (
     <Dialog
@@ -597,13 +571,7 @@ function DiffDialog({ id, target, onClose }: { id: string; target: { path: strin
       }
       size="wide"
     >
-      <div className="diff">
-        <div className="diff__legend">
-          <span>{t('Vorher')}</span>
-          <span>{t('Nachher')}</span>
-        </div>
-        {error ? <div className="diff__error">{error}</div> : !data ? <div className="gitpanel__loading"><span className="spinner" /></div> : <div ref={host} className="diff__view" />}
-      </div>
+      {error ? <div className="diff__error">{error}</div> : <DiffView path={target?.path ?? ''} data={data} labels={[t('Vorher'), t('Nachher')]} />}
     </Dialog>
   );
 }

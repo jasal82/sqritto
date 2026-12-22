@@ -37,7 +37,8 @@ export function Preview() {
       </div>
       <div className="preview__body">
         {mode === 'pdf' ? <PdfView /> : <HtmlView />}
-        {result && !result.ok && result.pages.length > 0 && (
+        {/* Die HTML-Vorschau ist aktuell, sobald sie neu gebaut wurde (`html`). */}
+        {result?.stale && result.pages.length > 0 && (mode === 'pdf' || !result.html) && (
           <button type="button" className="preview__stale" onClick={() => setPanels({ problems: true })}>
             <TriangleAlert /> {t('Vorschau zeigt den letzten fehlerfreien Stand')}
           </button>

@@ -108,6 +108,8 @@ export interface PageMeta {
 
 export interface CompileResult {
   ok: boolean;
+  /** Das PDF ließ sich nicht setzen: `pages` zeigt den letzten Stand davor. */
+  stale: boolean;
   kind: DocKind;
   version: number;
   durationMs: number;

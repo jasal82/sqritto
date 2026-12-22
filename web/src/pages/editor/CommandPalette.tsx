@@ -27,7 +27,7 @@ import { navigate, routes } from '../../lib/router';
 import { useApp } from '../../lib/store';
 import { componentSnippet } from '../../editor/markdoc';
 import { insertText } from '../../editor/commands';
-import { allFiles, fileKind, getView, openFile, reveal, saveAndCompile, saveNow, setPanels, useEditor } from './store';
+import { allFiles, fileKind, getView, openFile, readyToLeave, reveal, saveAndCompile, saveNow, setPanels, useEditor } from './store';
 
 export type PaletteMode = 'files' | 'commands';
 
@@ -189,7 +189,7 @@ function PaletteBody({
           label: t('Zur Übersicht'),
           icon: <ArrowLeft />,
           group: t('Navigation'),
-          run: () => void saveNow().then(() => navigate(routes.library())),
+          run: () => void readyToLeave().then((ok) => ok && navigate(routes.library())),
         },
       ];
       const active = useEditor.getState().active;

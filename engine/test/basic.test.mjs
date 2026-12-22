@@ -251,3 +251,71 @@ test('meldungen in der sprache der oberfläche', () => {
     delete ctx.__host;
   }
 });
+
+/** Baut mit einem Host, der nur die Dateien in `files` kennt. */
+function buildWithFiles(files, pages, extra) {
+  ctx.__host = {
+    uiLang: () => 'de',
+    fileExists: (p) => files.includes(p.replace(/^\//, '')),
+    typstSvg: (code) => (code.includes('falsch') ? { error: 'unbekannt' } : { svg: '<svg></svg>' }),
+  };
+  try {
+    return build(pages, extra);
+  } finally {
+    delete ctx.__host;
+  }
+}
+
+test('fehlende seiten, anker, dateien und ungültige formeln', () => {
+  const card = { name: 'card', attributes: { href: { type: 'String', link: true } }, html: '<a href="{{href}}">{{{children}}}</a>' };
+  const pages = [
+    {
+      path: 'content/a.mdoc',
+      source:
+        '[x](weg.mdoc)\n\n[x](b.mdoc#weg)\n\n[x](../assets/weg.pdf)\n\n![x](../assets/weg.png)\n\n```math\nfalsch\n```\n\n{% card href="weg2.mdoc" %}\nx\n{% /card %}\n',
+    },
+    { path: 'content/b.mdoc', source: '# B\n' },
+  ];
+  const lines = (out) => out.diagnostics.map((d) => [d.line, d.level, !!d.fallback, d.message]);
+  const expected = [
+    [1, 'warning', false, 'Verweisziel „weg.mdoc“ wurde nicht gefunden.'],
+    [3, 'warning', false, 'Verweisziel „b.mdoc#weg“ wurde nicht gefunden.'],
+    [5, 'warning', false, 'Verweisziel „../assets/weg.pdf“ wurde nicht gefunden.'],
+    [7, 'error', true, 'Datei „../assets/weg.png“ wurde nicht gefunden.'],
+    [9, 'error', true, 'Formel „falsch“ ist ungültig: unbekannt'],
+    [13, 'warning', false, 'Verweisziel „weg2.mdoc“ wurde nicht gefunden.'],
+  ];
+  const html = buildWithFiles([], pages, { components: [card], targets: { html: true } });
+  assert.deepEqual(lines(html), expected);
+  // Mit beiden Ausgaben erscheint jede Meldung trotzdem nur einmal.
+  const both = buildWithFiles([], pages, { components: [card] });
+  assert.deepEqual(lines(both).sort((x, y) => x[0] - y[0]), expected);
+});
+
+test('vorhandene verweisziele ohne meldung', () => {
+  const pages = [
+    { path: 'content/teil/a.mdoc', source: '[a](../../assets/x.pdf) [b](../../assets/x.pdf?v=1#page=2) [c](b.mdoc#ziel) [d](#eigen) [e](https://example.org)\n\nText {% #eigen %}\n' },
+    { path: 'content/teil/b.mdoc', source: '# B\n\n## Ziel\n' },
+  ];
+  const out = buildWithFiles(['assets/x.pdf'], pages, { targets: { html: true } });
+  assert.deepEqual(out.diagnostics, []);
+  assert.deepEqual(out.assets, ['assets/x.pdf']);
+  has(out.pages[0].html, 'href="assets/x.pdf"');
+  has(out.pages[0].html, 'href="assets/x.pdf?v=1#page=2"');
+});
+
+test('alternativtext für formeln', () => {
+  const out = build([{ path: 'content/a.mdoc', source: '```math {% alt="a \\"hoch\\" 2" %}\na^2\n```\n\n```math\nb < c\n```\n' }]);
+  assert.deepEqual(out.diagnostics, []);
+  has(out.typst, String.raw`#ts-math("a^2", alt: "a \"hoch\" 2")`);
+  has(out.typst, '#ts-math("b < c")');
+  has(out.pages[0].html, 'role="math" aria-label="a &quot;hoch&quot; 2"');
+  has(out.pages[0].html, 'role="math" aria-label="b &lt; c"');
+});
+
+test('bilder ohne alternativtext nur auf wunsch melden', () => {
+  const pages = [{ path: 'content/a.mdoc', source: '![](../assets/x.png)\n\n![Text](../assets/x.png)\n' }];
+  assert.deepEqual(build(pages).diagnostics, []);
+  const out = build(pages, { requireAlt: 'warning' });
+  assert.deepEqual(out.diagnostics.map((d) => [d.line, d.level]), [[1, 'warning']]);
+});

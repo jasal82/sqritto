@@ -28,15 +28,25 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  const init: RequestInit = { method, credentials: 'same-origin', signal };
+/** Kennung dieses Fensters: Der Server meldet Änderungen damit nur den anderen. */
+export const clientId = [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+/** Stand einer Datei beim Lesen und Speichern (erkennt Änderungen durch andere). */
+const VERSION_HEADER = 'X-Sqritto-Version';
+
+/** Größter Upload in MB (wie `MAX_UPLOAD` im Server). */
+const MAX_UPLOAD_MB = 256;
+
+async function send(method: string, url: string, body?: unknown, signal?: AbortSignal, extra?: Record<string, string>): Promise<Response> {
+  const headers: Record<string, string> = { 'X-Sqritto-Client': clientId, ...extra };
+  const init: RequestInit = { method, credentials: 'same-origin', signal, headers };
   if (body instanceof FormData) init.body = body;
   else if (typeof body === 'string') {
     init.body = body;
-    init.headers = { 'Content-Type': 'text/plain; charset=utf-8' };
+    headers['Content-Type'] = 'text/plain; charset=utf-8';
   } else if (body !== undefined) {
     init.body = JSON.stringify(body);
-    init.headers = { 'Content-Type': 'application/json' };
+    headers['Content-Type'] = 'application/json';
   }
   const res = await fetch(url, init);
   if (!res.ok) {
@@ -49,6 +59,11 @@ async function request<T>(method: string, url: string, body?: unknown, signal?: 
     }
     throw new ApiError(msg, res.status);
   }
+  return res;
+}
+
+async function request<T>(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const res = await send(method, url, body, signal);
   const ct = res.headers.get('content-type') ?? '';
   if (ct.includes('application/json')) return (await res.json()) as T;
   return (await res.text()) as unknown as T;
@@ -81,7 +96,7 @@ export const api = {
   reveal: (id: string, path?: string) => post('/api/system/reveal', { id, path }),
   revealFile: (path: string) => post('/api/system/reveal-file', { path }),
   saveExport: (id: string, format: 'pdf' | 'html' | 'typst') =>
-    post<{ path?: string; cancelled?: boolean }>(`/api/documents/${encodeURIComponent(id)}/export/${format}/save`),
+    post<{ path?: string; cancelled?: boolean; pdfError?: string | null }>(`/api/documents/${encodeURIComponent(id)}/export/${format}/save`),
   openPdf: (id: string) => post<{ path: string }>(`/api/documents/${encodeURIComponent(id)}/export/pdf/open`),
   formatMarkdoc: (source: string) => post<{ text: string }>('/api/format', { source }),
 
@@ -115,12 +130,23 @@ export const api = {
     post<ElementPreview>(`${d(id)}/components/${encodeURIComponent(name)}/preview`, req),
 
   tree: (id: string) => get<FileNode[]>(`${d(id)}/tree`),
-  readFile: (id: string, path: string) => get<string>(`${d(id)}/file${q({ path })}`),
-  writeFile: (id: string, path: string, content: string) => put(`${d(id)}/file${q({ path })}`, content),
+  readFile: async (id: string, path: string): Promise<{ text: string; version: string }> => {
+    const res = await send('GET', `${d(id)}/file${q({ path })}`);
+    return { text: await res.text(), version: res.headers.get(VERSION_HEADER) ?? '' };
+  },
+  /** Speichert; mit `base` nur, wenn die Datei noch diesen Stand hat (sonst Status 409). */
+  writeFile: async (id: string, path: string, content: string, base?: string): Promise<{ version: string }> => {
+    const res = await send('PUT', `${d(id)}/file${q({ path })}`, content, undefined, base ? { [VERSION_HEADER]: base } : undefined);
+    return res.json();
+  },
   rawUrl: (id: string, path: string) => `${d(id)}/raw/${path.split('/').map(encodeURIComponent).join('/')}`,
   fileOp: (id: string, op: { action: 'create' | 'mkdir' | 'rename' | 'delete'; path: string; to?: string; content?: string }) =>
     post(`${d(id)}/files`, op),
-  upload: (id: string, files: File[], dir = 'assets') => {
+  upload: async (id: string, files: File[], dir = 'assets') => {
+    // Vorab prüfen: Bricht der Server die Übertragung ab, kommt seine Meldung nicht an.
+    if (files.reduce((sum, f) => sum + f.size, 0) > MAX_UPLOAD_MB * 1024 * 1024) {
+      throw new ApiError(t('Der Upload ist zu groß (höchstens {max} MB).', { max: MAX_UPLOAD_MB }), 413);
+    }
     const fd = new FormData();
     for (const f of files) fd.append('file', f, f.name);
     return request<{ files: string[] }>('POST', `${d(id)}/upload${q({ dir })}`, fd);
@@ -164,8 +190,11 @@ export const api = {
   },
 };
 
-/** Lädt eine Datei herunter und meldet Fehler sauber zurück. */
-export async function download(url: string, fallbackName: string): Promise<string> {
+/**
+ * Lädt eine Datei herunter und meldet Fehler sauber zurück. `pdfError` nennt
+ * den Grund, falls das PDF in einem HTML-Paket fehlt.
+ */
+export async function download(url: string, fallbackName: string): Promise<{ name: string; pdfError?: string }> {
   const res = await fetch(url, { credentials: 'same-origin' });
   if (!res.ok) {
     let msg = res.statusText;
@@ -188,5 +217,6 @@ export async function download(url: string, fallbackName: string): Promise<strin
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(href), 10_000);
-  return name;
+  const pdfError = res.headers.get('x-sqritto-pdf-error');
+  return { name, pdfError: pdfError ? decodeURIComponent(pdfError) : undefined };
 }

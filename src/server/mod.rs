@@ -4,6 +4,8 @@ mod api;
 mod files;
 mod gitapi;
 mod preview;
+#[cfg(test)]
+mod tests;
 mod watch;
 
 use std::net::SocketAddr;
@@ -13,7 +15,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Request, State};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Request, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -36,6 +39,9 @@ pub struct Inner {
     pub cache_dir: PathBuf,
     pub events: broadcast::Sender<Event>,
     pub watcher: watch::Watchers,
+    /// Prüfen und Schreiben von Dokumentdateien geschieht unter dieser Sperre,
+    /// damit sich gleichzeitige Speichervorgänge nicht überholen.
+    pub write_lock: parking_lot::Mutex<()>,
     /// Holt das App-Fenster nach vorne (zweiter Programmstart).
     pub focus: Option<Callback>,
     /// Verbundene Oberflächen (offene Ereignisströme).
@@ -47,7 +53,13 @@ pub type Callback = Arc<dyn Fn() + Send + Sync>;
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Event {
-    FilesChanged { id: String, paths: Vec<String> },
+    FilesChanged {
+        id: String,
+        paths: Vec<String>,
+        /// Oberfläche, die die Dateien selbst geschrieben hat (kennt den Stand schon).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        origin: Option<String>,
+    },
     LibraryChanged,
 }
 
@@ -128,6 +140,22 @@ pub async fn bind(cfg: &ServerConfig) -> anyhow::Result<(tokio::net::TcpListener
     Ok((listener, local))
 }
 
+/// Kennung der Oberfläche (je Browserfenster) aus dem Kopf `X-Sqritto-Client`.
+pub struct Client(pub String);
+
+impl<S: Send + Sync> FromRequestParts<S> for Client {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        let id = parts.headers.get("x-sqritto-client").and_then(|v| v.to_str().ok()).unwrap_or("");
+        Ok(Client(id.chars().take(64).collect()))
+    }
+}
+
+/// Größte Anfrage an die API (z. B. eine Textdatei beim Speichern). Axum
+/// begrenzt sonst auf 2 MB; für Uploads gilt [`files::MAX_UPLOAD`].
+const MAX_BODY: usize = 32 * 1024 * 1024;
+
 pub async fn serve(cfg: ServerConfig, listener: tokio::net::TcpListener) -> anyhow::Result<()> {
     let (events, _) = broadcast::channel(256);
     let state = AppState {
@@ -138,6 +166,7 @@ pub async fn serve(cfg: ServerConfig, listener: tokio::net::TcpListener) -> anyh
             token: cfg.token,
             cache_dir: cfg.cache_dir,
             events,
+            write_lock: parking_lot::Mutex::new(()),
             focus: cfg.focus,
             clients: AtomicUsize::new(0),
         }),
@@ -172,6 +201,7 @@ pub async fn serve(cfg: ServerConfig, listener: tokio::net::TcpListener) -> anyh
         .nest("/api", api::router())
         .nest("/preview", preview::router())
         .fallback(static_handler)
+        .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .layer(tower_http::compression::CompressionLayer::new())
         .with_state(state);
@@ -279,17 +309,22 @@ async fn static_handler(uri: Uri) -> Response {
 }
 
 /// Zählt verbundene Oberflächen; wird mit dem Ereignisstrom freigegeben.
-pub struct ClientGuard(Arc<Inner>);
+pub struct ClientGuard {
+    inner: Arc<Inner>,
+    client: String,
+}
 
 impl ClientGuard {
-    pub fn new(inner: Arc<Inner>) -> Self {
+    pub fn new(inner: Arc<Inner>, client: String) -> Self {
         inner.clients.fetch_add(1, Ordering::SeqCst);
-        Self(inner)
+        inner.watcher.connect(&client);
+        Self { inner, client }
     }
 }
 
 impl Drop for ClientGuard {
     fn drop(&mut self) {
-        self.0.clients.fetch_sub(1, Ordering::SeqCst);
+        self.inner.clients.fetch_sub(1, Ordering::SeqCst);
+        self.inner.watcher.disconnect(&self.client);
     }
 }

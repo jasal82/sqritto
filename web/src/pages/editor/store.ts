@@ -1,7 +1,7 @@
 // Zustand und Steuerung des Editors: geöffnete Dateien (CodeMirror-Zustände),
 // Autospeichern, Live-Übersetzung und Sprünge zwischen Quelle und Vorschau.
 
-import { EditorState, type Extension } from '@codemirror/state';
+import { EditorState, Transaction, type Extension } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { Prec } from '@codemirror/state';
 import { LanguageDescription } from '@codemirror/language';
@@ -9,8 +9,8 @@ import { languages } from '@codemirror/language-data';
 import * as fmt from '../../editor/commands';
 import { setDiagnostics, type Diagnostic as CmDiagnostic } from '@codemirror/lint';
 import { create } from 'zustand';
-import { api } from '../../lib/api';
-import { basename, extname } from '../../lib/format';
+import { api, ApiError } from '../../lib/api';
+import { basename, extname, isManifest } from '../../lib/format';
 import { t } from '../../lib/i18n';
 import { toast, useApp } from '../../lib/store';
 import type { CompileResult, ComponentDef, Diagnostic as SourceDiagnostic, DocDetail, FileNode, Manifest } from '../../lib/types';
@@ -18,6 +18,7 @@ import { baseExtensions, gutterCompartment, gutterExt, wrapCompartment, wrapExt 
 import { markdocLanguage } from '../../editor/markdoc';
 import { typstLanguage } from '../../editor/typst';
 import { mustacheTemplate } from '../../editor/mustache';
+import { confirm } from '../../ui';
 
 export type FileKind = 'markdoc' | 'typst' | 'code' | 'image' | 'binary' | 'element';
 
@@ -91,6 +92,12 @@ export interface EditorStore {
   tabs: string[];
   active: string | null;
   dirty: Record<string, true>;
+  /**
+   * Dateien mit eigenen Änderungen, die inzwischen auch an anderer Stelle
+   * geändert oder gelöscht wurden. Sie werden erst nach einer Entscheidung
+   * gespeichert (`resolveConflict`).
+   */
+  conflicts: Record<string, 'changed' | 'deleted'>;
   result: CompileResult | null;
   compiling: boolean;
   saveState: 'saved' | 'saving' | 'dirty' | 'error';
@@ -119,6 +126,7 @@ const initial = (id: string): EditorStore => ({
   tabs: [],
   active: null,
   dirty: {},
+  conflicts: {},
   result: null,
   compiling: false,
   saveState: 'saved',
@@ -147,6 +155,8 @@ const get = () => useEditor.getState();
 
 const states = new Map<string, EditorState>();
 const savedText = new Map<string, string>();
+/** Stand auf der Platte, auf dem der Text im Editor beruht (vom Server vergeben). */
+const versions = new Map<string, string>();
 const scroll = new Map<string, number>();
 let view: EditorView | null = null;
 /** Datei, deren Zustand gerade in `view` liegt. Weicht kurzzeitig von `active`
@@ -206,17 +216,63 @@ export function getText(path: string): string | undefined {
   return states.get(path)?.doc.toString();
 }
 
+/**
+ * Lesen und Speichern laufen nacheinander: Jeder Schreibvorgang setzt auf dem
+ * Stand auf, den der vorige hinterlassen hat.
+ */
+let diskQueue: Promise<unknown> = Promise.resolve();
+function queued<T>(fn: () => Promise<T>): Promise<T> {
+  const run = diskQueue.then(fn);
+  diskQueue = run.catch(() => undefined);
+  return run;
+}
+
+/** Datei lesen; Zeilenenden wie im Editor, damit der Vergleich mit `savedText` stimmt. */
+async function readDisk(id: string, path: string): Promise<{ text: string; version: string }> {
+  const { text, version } = await api.readFile(id, path);
+  return { text: text.replace(/\r\n?/g, '\n'), version };
+}
+
+/** Gelesener oder gespeicherter Stand wird zur Grundlage der nächsten Änderung. */
+function setBase(path: string, text: string, version: string) {
+  savedText.set(path, text);
+  versions.set(path, version);
+}
+
+/** Vergisst alles zu einer Datei, die nicht mehr geöffnet ist. */
+function forget(path: string) {
+  states.delete(path);
+  savedText.delete(path);
+  versions.delete(path);
+  scroll.delete(path);
+  // Die Ansicht zeigt evtl. noch die Datei; ihr Zustand darf beim nächsten
+  // Wechsel nicht unter einem anderen Pfad gesichert werden.
+  if (shown === path) shown = null;
+}
+
+function without<T>(record: Record<string, T>, paths: string[]): Record<string, T> {
+  return Object.fromEntries(Object.entries(record).filter(([p]) => !paths.includes(p)));
+}
+
+/** Anzeige des Speicherstands passend zu offenen Änderungen und Konflikten. */
+function saveStatus(dirty: EditorStore['dirty'], conflicts: EditorStore['conflicts']): Pick<EditorStore, 'saveState' | 'saveError'> {
+  if (Object.keys(dirty).some((p) => !conflicts[p])) return { saveState: 'dirty', saveError: null };
+  const open = Object.keys(conflicts);
+  if (!open.length) return { saveState: 'saved', saveError: null };
+  return { saveState: 'error', saveError: t('{path} wurde an anderer Stelle geändert.', { path: open[0] }) };
+}
+
 /** Lädt eine Datei in den Speicher, ohne sie anzuzeigen oder einen Tab zu öffnen. */
 export async function ensureLoaded(path: string): Promise<boolean> {
   if (states.has(path)) return true;
   const id = get().id;
   try {
-    const text = await api.readFile(id, path);
+    const { text, version } = await queued(() => readDisk(id, path));
     const extra = await codeLanguage(path);
     if (get().id !== id) return false;
     if (!states.has(path)) {
       states.set(path, createState(path, text, extra));
-      savedText.set(path, text);
+      setBase(path, text, version);
       set((s) => ({ editTick: s.editTick + 1 }));
     }
     return true;
@@ -245,8 +301,9 @@ export async function showFile(path: string, line?: number, col?: number): Promi
 /**
  * Ersetzt den Text einer geladenen Datei (z. B. aus einem Formular). Es wird
  * nur der geänderte Bereich ersetzt, damit Auswahl und Rückgängig erhalten bleiben.
+ * Änderungen anderer (`external`) nimmt „Rückgängig“ nicht zurück.
  */
-export function setFileText(path: string, text: string) {
+export function setFileText(path: string, text: string, opts: { external?: boolean } = {}) {
   const cur = getText(path);
   if (cur === undefined || cur === text) return;
   let from = 0;
@@ -257,12 +314,15 @@ export function setFileText(path: string, text: string) {
     endA--;
     endB--;
   }
-  const changes = { from, to: endA, insert: text.slice(from, endB) };
+  const spec = {
+    changes: { from, to: endA, insert: text.slice(from, endB) },
+    annotations: opts.external ? Transaction.addToHistory.of(false) : undefined,
+  };
   if (view && shown === path) {
-    view.dispatch({ changes });
+    view.dispatch(spec);
     return;
   }
-  states.set(path, states.get(path)!.update({ changes }).state);
+  states.set(path, states.get(path)!.update(spec).state);
   onDocChanged(path);
 }
 
@@ -273,6 +333,7 @@ export function setFileText(path: string, text: string) {
 export async function loadDocument(id: string, initialFile?: string) {
   states.clear();
   savedText.clear();
+  versions.clear();
   scroll.clear();
   shown = null;
   openSeq++;
@@ -351,7 +412,20 @@ export async function refreshComponents() {
 export async function refreshManifest() {
   const id = get().id;
   const detail = await api.document(id);
+  if (get().id !== id) return;
   set({ detail, manifest: detail.manifest });
+  // Ist die Projektdatei selbst geöffnet, muss auch ihr Text nachziehen.
+  for (const p of [...states.keys()]) if (isManifest(p)) void reloadFromDisk(p);
+}
+
+/** Nach einer Verbindungsunterbrechung: verpasste Änderungen nachholen. */
+export async function resync() {
+  void api.watch(get().id).catch(() => undefined);
+  void refreshTree();
+  void refreshComponents();
+  void refreshManifest().catch(() => undefined);
+  await Promise.all([...states.keys()].map(reloadFromDisk));
+  await compileNow();
 }
 
 // ---------------------------------------------------------------------------
@@ -454,10 +528,10 @@ export async function openFile(path: string, line?: number, col?: number) {
     return;
   }
   if (!states.has(path) && kind !== 'image' && kind !== 'binary') {
-    let text: string;
+    let disk: { text: string; version: string };
     let extra: Extension[];
     try {
-      text = await api.readFile(id, path);
+      disk = await queued(() => readDisk(id, path));
       extra = await codeLanguage(path);
     } catch (e) {
       if (seq === openSeq) toast.error(t('Datei konnte nicht geöffnet werden'), e);
@@ -465,8 +539,8 @@ export async function openFile(path: string, line?: number, col?: number) {
     }
     if (get().id !== id) return;
     if (!states.has(path)) {
-      states.set(path, createState(path, text, extra));
-      savedText.set(path, text);
+      states.set(path, createState(path, disk.text, extra));
+      setBase(path, disk.text, disk.version);
     }
     // Während des Ladens wurde schon eine andere Datei gewählt: nur den Tab anlegen.
     if (seq !== openSeq) {
@@ -526,6 +600,20 @@ export function closeTab(path: string, opts: { discard?: boolean } = {}) {
   syncShown();
   const owned = [...new Set([...states.keys(), ...Object.keys(st.dirty)])].filter((p) => tabOwns(path, p));
   if (!isElementTab(path) && !owned.includes(path)) owned.push(path);
+  const conflict = owned.find((p) => st.conflicts[p]);
+  if (conflict && !opts.discard) {
+    void confirm({
+      title: t('Eigene Änderungen verwerfen?'),
+      description: t('{path} wurde an anderer Stelle geändert. Deine Änderungen daran sind noch nicht gespeichert.', { path: conflict }),
+      confirm: t('Verwerfen und schließen'),
+      danger: true,
+    }).then(async (ok) => {
+      if (!ok) return;
+      await saveNow(); // übrige Dateien des Tabs
+      closeTab(path, { discard: true });
+    });
+    return;
+  }
   const pending = opts.discard
     ? []
     : owned.filter((p) => st.dirty[p]).flatMap((p) => {
@@ -536,31 +624,48 @@ export function closeTab(path: string, opts: { discard?: boolean } = {}) {
   const tabs = st.tabs.filter((t) => t !== path);
   const wasActive = st.active === path;
   const active = wasActive ? (tabs[Math.min(idx, tabs.length - 1)] ?? null) : st.active;
-  const dirty = { ...st.dirty };
-  for (const p of owned) {
-    delete dirty[p];
-    states.delete(p);
-    savedText.delete(p);
-    scroll.delete(p);
-    // Die Ansicht zeigt noch die geschlossene Datei; ihr Zustand darf beim
-    // nächsten Wechsel nicht unter einem anderen Pfad gesichert werden.
-    if (shown === p) shown = null;
+  const dirty = without(st.dirty, owned);
+  const conflicts = without(st.conflicts, owned);
+  // Noch laufende Speichervorgänge der Datei gehen vor; erst dann steht fest,
+  // auf welchem Stand der letzte Text aufsetzt.
+  for (const [p, text] of pending) {
+    const saved = savedText.get(p);
+    void queued(() => writeClosed(st.id, path, p, text, saved));
   }
-  set({ tabs, active, dirty, saveState: Object.keys(dirty).length ? 'dirty' : st.saveState === 'dirty' ? 'saved' : st.saveState });
-  for (const [p, text] of pending) void writeClosed(st.id, p, text);
+  for (const p of owned) {
+    const base = versions.get(p);
+    forget(p);
+    if (base !== undefined && pending.some(([x]) => x === p)) versions.set(p, base);
+  }
+  set({ tabs, active, dirty, conflicts, ...saveStatus(dirty, conflicts) });
   if (wasActive && active) void openFile(active);
 }
 
-async function writeClosed(id: string, path: string, text: string) {
+/** Schreibt eine schon geschlossene Datei. Gelingt das nicht, öffnet sich ihr Tab wieder. */
+async function writeClosed(id: string, tab: string, path: string, text: string, savedBefore?: string) {
   set({ saveState: 'saving' });
   try {
-    await api.writeFile(id, path, text);
+    await api.writeFile(id, path, text, versions.get(path));
     if (get().id !== id) return;
-    set({ saveState: Object.keys(get().dirty).length ? 'dirty' : 'saved', saveError: null });
+    versions.delete(path);
+    set((s) => saveStatus(s.dirty, s.conflicts));
     void compileNow();
   } catch (e) {
-    set({ saveState: 'error', saveError: e instanceof Error ? e.message : String(e) });
-    toast.error(t('{path} konnte nicht gespeichert werden', { path }), e);
+    if (get().id !== id || states.has(path)) {
+      toast.error(t('{path} konnte nicht gespeichert werden', { path }), e);
+      return;
+    }
+    states.set(path, createState(path, text, await codeLanguage(path)));
+    if (savedBefore !== undefined) savedText.set(path, savedBefore);
+    set((s) => ({
+      tabs: s.tabs.includes(tab) ? s.tabs : [...s.tabs, tab],
+      dirty: { ...s.dirty, [path]: true },
+      saveState: 'error',
+      saveError: e instanceof Error ? e.message : String(e),
+      editTick: s.editTick + 1,
+    }));
+    if (isConflict(e)) await reconcile(path);
+    else toast.error(t('{path} konnte nicht gespeichert werden', { path }), e);
   }
 }
 
@@ -584,35 +689,90 @@ function updatePreviewSlug(path: string) {
   if (entry) set({ previewSlug: entry.slug });
 }
 
-/** Externe Änderung einer Datei übernehmen (wenn lokal unverändert). */
+const isConflict = (e: unknown) => e instanceof ApiError && e.status === 409;
+
+/** Änderung einer Datei durch andere übernehmen (wenn hier unverändert). */
 export async function reloadFromDisk(path: string) {
-  const id = get().id;
   if (!states.has(path)) return;
+  await queued(() => reconcile(path));
+}
+
+/**
+ * Gleicht eine geöffnete Datei mit der Platte ab. Ohne eigene Änderungen wird
+ * der neue Stand übernommen, sonst entsteht ein Konflikt.
+ */
+async function reconcile(path: string) {
+  const id = get().id;
+  let disk: { text: string; version: string } | null;
   try {
-    const text = await api.readFile(id, path);
-    if (text === savedText.get(path)) return;
-    if (get().dirty[path]) {
-      toast.info(t('Datei wurde außerhalb geändert'), t('{path} hat ungespeicherte Änderungen und wurde nicht neu geladen.', { path }));
-      return;
-    }
-    savedText.set(path, text);
-    if (view && shown === path) {
-      const cur = view.state.doc.toString();
-      if (cur !== text) {
-        view.dispatch({ changes: { from: 0, to: cur.length, insert: text }, userEvent: 'external' });
-        set((s) => {
-          const d = { ...s.dirty };
-          delete d[path];
-          return { dirty: d };
-        });
-      }
-    } else {
-      states.set(path, createState(path, text, await codeLanguage(path)));
-      set((s) => ({ editTick: s.editTick + 1 }));
-    }
-  } catch {
-    /* Datei evtl. gelöscht */
+    disk = await readDisk(id, path);
+  } catch (e) {
+    if (!(e instanceof ApiError && e.status === 404)) return;
+    disk = null;
   }
+  if (get().id !== id || !states.has(path)) return;
+  if (!disk) {
+    if (get().dirty[path]) addConflict(path, 'deleted');
+    else set((s) => ({ conflicts: without(s.conflicts, [path]) }));
+    return;
+  }
+  const unchanged = disk.version === versions.get(path);
+  if (!unchanged && get().dirty[path] && disk.text !== getText(path)) {
+    addConflict(path, 'changed');
+    return;
+  }
+  setBase(path, disk.text, disk.version);
+  set((s) => ({ conflicts: without(s.conflicts, [path]) }));
+  if (!unchanged) setFileText(path, disk.text, { external: true });
+  // Löst sich ein Konflikt von selbst, geht es mit dem Speichern weiter.
+  onDocChanged(path);
+}
+
+function addConflict(path: string, kind: 'changed' | 'deleted') {
+  const known = get().conflicts[path];
+  set((s) => {
+    const conflicts = { ...s.conflicts, [path]: kind };
+    return { conflicts, ...saveStatus(s.dirty, conflicts) };
+  });
+  if (!known && shown !== path) {
+    toast.info(t('{path} wurde an anderer Stelle geändert.', { path }), t('Deine Änderungen daran sind noch nicht gespeichert. Öffne die Datei, um zu entscheiden.'));
+  }
+}
+
+/** Aktueller Inhalt auf der Platte und eigener Text (für den Vergleich im Konflikt). */
+export async function conflictTexts(path: string): Promise<{ old: string; new: string }> {
+  const disk = await readDisk(get().id, path);
+  return { old: disk.text, new: getText(path) ?? '' };
+}
+
+/** Konflikt lösen: eigene Fassung speichern oder die von der Platte übernehmen. */
+export async function resolveConflict(path: string, keep: 'mine' | 'theirs') {
+  const id = get().id;
+  const done = await queued(async () => {
+    let disk: { text: string; version: string } | null;
+    try {
+      disk = await readDisk(id, path);
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 404)) {
+        toast.error(t('Datei konnte nicht geöffnet werden'), e);
+        return false;
+      }
+      disk = null;
+    }
+    if (get().id !== id || !states.has(path)) return false;
+    if (disk) setBase(path, disk.text, disk.version);
+    else {
+      // Ohne Stand wird die Datei neu angelegt.
+      savedText.delete(path);
+      versions.delete(path);
+    }
+    set((s) => ({ conflicts: without(s.conflicts, [path]) }));
+    // Die eigene Fassung bleibt über „Rückgängig“ erreichbar.
+    if (keep === 'theirs' && disk) setFileText(path, disk.text);
+    onDocChanged(path);
+    return true;
+  });
+  if (done) await saveAndCompile();
 }
 
 // ---------------------------------------------------------------------------
@@ -624,12 +784,15 @@ function onDocChanged(path: string) {
   if (text === undefined) return;
   const isDirty = text !== savedText.get(path);
   set((s) => {
-    const d = { ...s.dirty };
-    if (isDirty) d[path] = true;
-    else delete d[path];
-    return { dirty: d, saveState: Object.keys(d).length ? 'dirty' : 'saved', editTick: s.editTick + 1 };
+    const dirty = { ...s.dirty };
+    if (isDirty) dirty[path] = true;
+    else delete dirty[path];
+    return { dirty, ...saveStatus(dirty, s.conflicts), editTick: s.editTick + 1 };
   });
-  if (isDirty) scheduleSaveAndCompile();
+  if (get().conflicts[path]) {
+    // Eigene Änderungen zurückgenommen: Damit ist der Konflikt erledigt.
+    if (!isDirty) void reloadFromDisk(path);
+  } else if (isDirty) scheduleSaveAndCompile();
   countWordsSoon();
 }
 
@@ -637,33 +800,42 @@ function scheduleSaveAndCompile() {
   window.clearTimeout(saveTimer);
   const delay = useApp.getState().settings.previewDelay;
   saveTimer = window.setTimeout(() => {
-    void saveNow().then((ok) => {
-      if (ok) void compileNow();
-    });
+    void saveAndCompile();
   }, delay);
 }
 
-export async function saveNow(): Promise<boolean> {
+/** Speichert alle Änderungen. `false`, wenn welche offen bleiben (Fehler, Konflikt). */
+export function saveNow(): Promise<boolean> {
   window.clearTimeout(saveTimer);
+  return queued(saveDirty);
+}
+
+async function saveDirty(): Promise<boolean> {
   syncShown();
-  const dirty = Object.keys(get().dirty);
-  if (!dirty.length) return true;
+  const paths = Object.keys(get().dirty).filter((p) => !get().conflicts[p]);
+  if (!paths.length) return !hasConflicts();
   set({ saveState: 'saving' });
   const id = get().id;
   try {
-    for (const path of dirty) {
+    for (const path of paths) {
       const text = getText(path);
       if (text === undefined) continue;
-      await api.writeFile(id, path, text);
-      savedText.set(path, text);
-      set((s) => {
-        const d = { ...s.dirty };
-        if (getText(path) === text) delete d[path];
-        return { dirty: d };
-      });
+      try {
+        const { version } = await api.writeFile(id, path, text, versions.get(path));
+        if (get().id !== id) return true;
+        // Auch für inzwischen geschlossene Dateien (siehe writeClosed).
+        versions.set(path, version);
+        if (!states.has(path)) continue;
+        savedText.set(path, text);
+      } catch (e) {
+        if (!isConflict(e)) throw e;
+        await reconcile(path);
+        continue;
+      }
+      if (getText(path) === text) set((s) => ({ dirty: without(s.dirty, [path]) }));
     }
-    set({ saveState: Object.keys(get().dirty).length ? 'dirty' : 'saved', saveError: null });
-    return true;
+    set((s) => saveStatus(s.dirty, s.conflicts));
+    return !hasConflicts();
   } catch (e) {
     set({ saveState: 'error', saveError: e instanceof Error ? e.message : String(e) });
     return false;
@@ -704,7 +876,8 @@ export async function compileNow() {
 }
 
 export async function saveAndCompile() {
-  if (await saveNow()) await compileNow();
+  // Ein Konflikt in einer Datei hält die Vorschau der übrigen nicht auf.
+  if ((await saveNow()) || hasConflicts()) await compileNow();
 }
 
 /** Meldungen der Element-Vorschau (berücksichtigen ungespeicherte Änderungen). */
@@ -843,6 +1016,21 @@ export function hasUnsaved(): boolean {
   return Object.keys(get().dirty).length > 0;
 }
 
+export function hasConflicts(): boolean {
+  return Object.keys(get().conflicts).length > 0;
+}
+
+/** Vor dem Verlassen des Dokuments speichern; fragt nach, wenn das nicht geht. */
+export async function readyToLeave(): Promise<boolean> {
+  if (!hasUnsaved() || (await saveNow())) return true;
+  return confirm({
+    title: t('Dokument trotzdem verlassen?'),
+    description: t('Einige Änderungen konnten nicht gespeichert werden und gehen verloren: {paths}', { paths: Object.keys(get().dirty).join(', ') }),
+    confirm: t('Verlassen'),
+    danger: true,
+  });
+}
+
 /** Datei wurde umbenannt/verschoben: Tabs und Zustände nachziehen. */
 export async function renamed(from: string, to: string) {
   const affected = (p: string) => p === from || p.startsWith(`${from}/`);
@@ -862,18 +1050,18 @@ export async function renamed(from: string, to: string) {
     const b = target(a);
     // Neuer Zustand, damit Sprache und Speicherziel zum neuen Pfad passen.
     states.set(b, createState(b, st.doc.toString(), extras.get(a)));
-    states.delete(a);
     savedText.set(b, savedText.get(a) ?? '');
-    savedText.delete(a);
+    const version = versions.get(a);
+    if (version !== undefined) versions.set(b, version);
     const top = scroll.get(a);
-    scroll.delete(a);
     if (top !== undefined) scroll.set(b, top);
+    forget(a);
   }
-  if (shown && affected(shown)) shown = null;
   set((s) => ({
     tabs: s.tabs.map(tabTarget).filter((t): t is string => !!t),
     active: s.active ? tabTarget(s.active) : null,
     dirty: Object.fromEntries(Object.keys(s.dirty).map((p) => [target(p), true as const])),
+    conflicts: Object.fromEntries(Object.entries(s.conflicts).map(([p, kind]) => [target(p), kind])),
     elementSection: Object.fromEntries(
       Object.entries(s.elementSection).map(([n, sec]) => [elementName(tabTarget(elementTab(n)) ?? elementTab(n)), sec]),
     ),
@@ -890,16 +1078,11 @@ export function removed(path: string) {
   // Gelöschte Dateien eines weiterhin geöffneten Elements verwerfen.
   const dropped = [...states.keys()].filter(hit);
   if (!dropped.length) return;
-  for (const p of dropped) {
-    states.delete(p);
-    savedText.delete(p);
-    scroll.delete(p);
-    if (shown === p) shown = null;
-  }
+  for (const p of dropped) forget(p);
   set((s) => {
-    const dirty = { ...s.dirty };
-    for (const p of dropped) delete dirty[p];
-    return { dirty, editTick: s.editTick + 1 };
+    const dirty = without(s.dirty, dropped);
+    const conflicts = without(s.conflicts, dropped);
+    return { dirty, conflicts, ...saveStatus(dirty, conflicts), editTick: s.editTick + 1 };
   });
 }
 

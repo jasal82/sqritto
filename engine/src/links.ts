@@ -3,7 +3,7 @@ import { isExternalUrl, normalizePath, pageSlug, resolveDocPath } from './util';
 export type LinkTarget =
   | { kind: 'external'; href: string }
   | { kind: 'page'; slug: string; anchor?: string; path: string }
-  | { kind: 'file'; path: string; anchor?: string };
+  | { kind: 'file'; path: string; query?: string; anchor?: string };
 
 const PAGE_EXT = /\.(mdoc|md|markdoc)$/i;
 
@@ -11,6 +11,7 @@ const PAGE_EXT = /\.(mdoc|md|markdoc)$/i;
 export class LinkResolver {
   private pagesByPath = new Map<string, string>();
   private labels = new Set<string>();
+  private anchors = new Set<string>();
 
   constructor(pages: { path: string; slug: string }[]) {
     for (const p of pages) this.pagesByPath.set(normalizePath(p.path), p.slug);
@@ -36,6 +37,15 @@ export class LinkResolver {
     return this.labels.has(label);
   }
 
+  /** Element mit eigener `id`: Sprungziel nur in der HTML-Ausgabe. */
+  addAnchor(label: string) {
+    this.anchors.add(label);
+  }
+
+  hasAnchor(label: string): boolean {
+    return this.labels.has(label) || this.anchors.has(label);
+  }
+
   resolve(fromPage: string, href: string): LinkTarget {
     if (!href) return { kind: 'external', href };
     if (isExternalUrl(href)) return { kind: 'external', href };
@@ -57,7 +67,8 @@ export class LinkResolver {
         const s = this.slugFor(path + ext);
         if (s) return { kind: 'page', slug: s, anchor, path: path + ext };
       }
-      return { kind: 'file', path, anchor };
+      const q = path.indexOf('?');
+      return q < 0 ? { kind: 'file', path, anchor } : { kind: 'file', path: path.slice(0, q), query: path.slice(q), anchor };
     }
     const slug = this.slugFor(path);
     if (slug) return { kind: 'page', slug, anchor, path };

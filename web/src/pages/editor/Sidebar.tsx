@@ -44,6 +44,7 @@ import {
   renamed,
   reveal,
   useEditor,
+  saveNow,
 } from './store';
 import { viewTitle } from './ActivityBar';
 
@@ -497,8 +498,9 @@ function FileContextMenu({ path, kind, children }: { path: string; kind: 'file' 
     const to = await prompt({ title: t('Umbenennen'), label: t('Neuer Pfad'), value: path, selectBase: true, confirm: t('Umbenennen') });
     if (!to || to === path) return;
     try {
+      await saveNow();
       await api.fileOp(id, { action: 'rename', path, to });
-      renamed(path, to);
+      await renamed(path, to);
       // Navigation nachziehen
       const m = useEditor.getState().manifest;
       const content = m?.markdoc.content ?? 'content';

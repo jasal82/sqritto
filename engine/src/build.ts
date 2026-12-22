@@ -180,6 +180,7 @@ export function buildDocument(input: BuildInput): BuildOutput {
       continue;
     }
     collectComponents(tree, usedComponents);
+    collectAnchors(tree, (id) => links.addAnchor(links.label(p.slug, id)));
     const h1 = ctx.headings.find((h) => h.level === 1);
     const fallback = p.path.split('/').pop()!.replace(/\.[^.]+$/, '');
     const title = String(frontmatter.title ?? h1?.text ?? humanize(fallback));
@@ -196,6 +197,44 @@ export function buildDocument(input: BuildInput): BuildOutput {
   }
 
   const assets = new Set<string>();
+  // Typst- und HTML-Ausgabe prüfen dieselben Stellen: jede Meldung nur einmal.
+  const reported = new Set<string>();
+  const report = (d: Diagnostic) => {
+    const key = `${d.path}\n${d.line}\n${d.message}`;
+    if (reported.has(key)) return;
+    reported.add(key);
+    diagnostics.push(d);
+  };
+  const missing = (path: string) => host.fileExists?.(path) === false;
+  /** Meldungen einer Seite; `line` ist die Zeile des gerade gesetzten Blocks. */
+  const reporter = (path: string) => {
+    const ctx = {
+      line: undefined as number | undefined,
+      warn(message: string, line?: number) {
+        report({ path, line: line ?? ctx.line, level: 'warning', message, source: 'engine' });
+      },
+      fail(message: string) {
+        report({ path, line: ctx.line, level: 'error', message, source: 'engine', fallback: true });
+      },
+      useFile(file: string, shown: string) {
+        assets.add(file);
+        if (missing(file)) ctx.fail(ui(`Datei „${shown}“ wurde nicht gefunden.`, `File “${shown}” was not found.`));
+      },
+      linkFile(file: string, href: string) {
+        assets.add(file);
+        if (missing(file)) ctx.warn(ui(`Verweisziel „${href}“ wurde nicht gefunden.`, `Link target “${href}” was not found.`));
+      },
+      checkAlt(alt: unknown, src: string) {
+        if (!input.requireAlt || String(alt ?? '').trim()) return;
+        const message = ui(
+          `Bild „${src}“ hat keinen Alternativtext. PDF/UA verlangt ihn.`,
+          `Image “${src}” has no alternative text, which PDF/UA requires.`,
+        );
+        report({ path, line: ctx.line, level: input.requireAlt, message, source: 'engine' });
+      },
+    };
+    return ctx;
+  };
   const out: BuildOutput = {
     pages: [],
     diagnostics,
@@ -215,16 +254,12 @@ export function buildDocument(input: BuildInput): BuildOutput {
       gen += countLines(s) + 1;
     };
     for (const page of parsed) {
-      const tctx: TypstCtx & { line?: number } = {
+      const tctx: TypstCtx & { line?: number } = Object.assign(reporter(page.path), {
         pagePath: page.path,
         slug: page.slug,
         links,
         components,
-        assets,
-        warn(message, line) {
-          diagnostics.push({ path: page.path, line: line ?? tctx.line, level: 'warning', message, source: 'engine' });
-        },
-      };
+      });
       // Seitenmarke (Sprungziel für Verweise); bewusst ohne Zeilenzuordnung,
       // damit Cursor-Synchronisation auf echte Inhaltsblöcke zielt.
       append(`#metadata((kind: "ts-page", slug: ${tsStr(page.slug)}, title: ${tsStr(page.title)})) <${links.pageLabel(page.slug)}>`);
@@ -251,20 +286,21 @@ export function buildDocument(input: BuildInput): BuildOutput {
       excerpt: page.excerpt,
     };
     if (input.targets.html) {
-      const hctx: HtmlCtx = {
+      const hctx: HtmlCtx & { line?: number } = Object.assign(reporter(page.path), {
         pagePath: page.path,
         slug: page.slug,
         links,
         components,
         host,
-        assets,
         lang,
         uid: () => `ts-${page.slug}-${++uid}`,
-        warn(message, line) {
-          diagnostics.push({ path: page.path, line, level: 'warning', message, source: 'engine' });
-        },
-      };
-      result.html = renderHtml(bodyOf(page.tree), hctx);
+      });
+      result.html = bodyOf(page.tree)
+        .map((n) => {
+          if (isTag(n)) hctx.line = n.attributes['data-line'];
+          return renderHtml(n, hctx);
+        })
+        .join('');
       sections.push(...sectionsOf(bodyOf(page.tree), { slug: page.slug, title: page.title }));
     }
     out.pages.push(result);
@@ -338,6 +374,14 @@ function collectComponents(node: RenderableTreeNode, set: Set<string>) {
   if (!isTag(node)) return;
   if (node.name.startsWith('ts:') && node.name !== 'ts:fence') set.add(node.name.slice(3));
   for (const c of node.children) collectComponents(c, set);
+}
+
+/** IDs, die in der HTML-Ausgabe als Sprungziel dienen (z. B. `{% #meine-id %}`). */
+function collectAnchors(node: RenderableTreeNode, add: (id: string) => void) {
+  if (Array.isArray(node)) return node.forEach((n) => collectAnchors(n, add));
+  if (!isTag(node)) return;
+  if (node.attributes.id) add(String(node.attributes.id));
+  for (const c of node.children) collectAnchors(c, add);
 }
 
 function countLines(s: string): number {

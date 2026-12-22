@@ -317,6 +317,34 @@
   margin: 0 5px;
   background: var(--border);
 }
+.ed-conflict {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--danger-soft);
+  color: var(--danger-fg);
+  font-size: 13px;
+}
+.ed-conflict > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.ed-conflict__text {
+  display: grid;
+  flex: 1 1 260px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ed-conflict__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 .ed-surface {
   position: relative;
   flex: 1;

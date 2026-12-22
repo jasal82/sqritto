@@ -2,7 +2,7 @@ import * as RDialog from '@radix-ui/react-dialog';
 import * as RMenu from '@radix-ui/react-dropdown-menu';
 import * as RTooltip from '@radix-ui/react-tooltip';
 import * as RSwitch from '@radix-ui/react-switch';
-import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Info, TriangleAlert, X } from 'lucide-react';
 import {
   forwardRef,
   useEffect,
@@ -477,6 +477,8 @@ export function Toaster() {
             <CheckCircle2 className="toast__icon" />
           ) : item.kind === 'error' ? (
             <AlertCircle className="toast__icon" />
+          ) : item.kind === 'warning' ? (
+            <TriangleAlert className="toast__icon" />
           ) : (
             <Info className="toast__icon" />
           )}

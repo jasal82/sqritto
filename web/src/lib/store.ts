@@ -81,7 +81,7 @@ media.addEventListener('change', () => applyTheme(useApp.getState().settings.the
 // Benachrichtigungen
 // ---------------------------------------------------------------------------
 
-export type ToastKind = 'success' | 'error' | 'info';
+export type ToastKind = 'success' | 'error' | 'warning' | 'info';
 
 export interface Toast {
   id: number;

@@ -599,6 +599,9 @@
 .toast--error .toast__icon {
   color: var(--danger);
 }
+.toast--warning .toast__icon {
+  color: var(--warning);
+}
 .toast--info .toast__icon {
   color: var(--fg-subtle);
 }

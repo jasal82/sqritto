@@ -91,8 +91,28 @@ export default {
   // Editor-Zustand (store.ts)
   'Datei konnte nicht geöffnet werden': 'Could not open file',
   '{path} konnte nicht gespeichert werden': 'Could not save {path}',
-  'Datei wurde außerhalb geändert': 'File changed outside the editor',
-  '{path} hat ungespeicherte Änderungen und wurde nicht neu geladen.': '{path} has unsaved changes and was not reloaded.',
+  '{path} wurde an anderer Stelle geändert.': '{path} was changed elsewhere.',
+  'Deine Änderungen daran sind noch nicht gespeichert. Öffne die Datei, um zu entscheiden.':
+    'Your changes to it have not been saved yet. Open the file to decide.',
+  'Eigene Änderungen verwerfen?': 'Discard your changes?',
+  '{path} wurde an anderer Stelle geändert. Deine Änderungen daran sind noch nicht gespeichert.':
+    '{path} was changed elsewhere. Your changes to it have not been saved yet.',
+  'Dokument trotzdem verlassen?': 'Leave the document anyway?',
+  'Einige Änderungen konnten nicht gespeichert werden und gehen verloren: {paths}':
+    'Some changes could not be saved and will be lost: {paths}',
+  Verlassen: 'Leave',
+
+  // Konflikt (ConflictBanner)
+  '{path} wurde an anderer Stelle gelöscht oder umbenannt.': '{path} was deleted or renamed elsewhere.',
+  'Deine Änderungen sind noch nicht gespeichert.': 'Your changes have not been saved yet.',
+  'Andere Fassung übernehmen': 'Use the other version',
+  'Meine Fassung speichern': 'Save my version',
+  'Verwerfen und schließen': 'Discard and close',
+  'Datei wieder anlegen': 'Create the file again',
+  Vergleichen: 'Compare',
+  'Unterschiede zwischen den beiden Fassungen · {path}': 'Differences between the two versions · {path}',
+  'Andere Fassung': 'Other version',
+  'Meine Fassung': 'My version',
   'Übersetzung fehlgeschlagen': 'Compilation failed',
   'Hinweis: {hint}': 'Hint: {hint}',
 } satisfies Record<string, string>;

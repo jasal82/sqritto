@@ -38,6 +38,8 @@ pub struct EngineDiagnostic {
     pub level: String,
     pub message: String,
     pub source: String,
+    /// Typst meldet den Fehler beim Erzeugen des PDFs auch selbst.
+    pub fallback: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -151,9 +153,18 @@ fn run(rx: Receiver<Request>) {
         )?;
         host.set(
             "typstSvg",
-            Function::new(ctx.clone(), |code: String, mode: String| -> Option<String> {
+            Function::new(ctx.clone(), |code: String, mode: String| -> HashMap<&'static str, String> {
                 let root = CURRENT_ROOT.with(|r| r.borrow().clone());
-                typst_svg_cached(&code, &mode, root)
+                HashMap::from([match typst_svg_cached(&code, &mode, root) {
+                    Ok(svg) => ("svg", svg),
+                    Err(message) => ("error", message),
+                }])
+            })?,
+        )?;
+        host.set(
+            "fileExists",
+            Function::new(ctx.clone(), |path: String| -> bool {
+                CURRENT_ROOT.with(|r| r.borrow().as_deref().is_none_or(|root| crate::project::document_file(root, &path).is_some()))
             })?,
         )?;
         // Sprache der Oberfläche für Meldungen der Engine (`de`/`en`).
@@ -185,24 +196,29 @@ fn snippet_fonts() -> Arc<DocFonts> {
     F.get_or_init(|| Arc::new(DocFonts::new(std::path::Path::new("")))).clone()
 }
 
-fn typst_svg_cached(code: &str, mode: &str, root: Option<PathBuf>) -> Option<String> {
-    static CACHE: OnceLock<Mutex<HashMap<(String, String), Option<String>>>> = OnceLock::new();
+/// Zwischengespeichert wird nur, was allein vom Code abhängt: keine Schnipsel,
+/// die Dateien des Dokuments einbinden, und keine Fehler.
+fn typst_svg_cached(code: &str, mode: &str, root: Option<PathBuf>) -> Result<String, String> {
+    static CACHE: OnceLock<Mutex<HashMap<(String, String), String>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let key = (mode.to_string(), code.to_string());
     if let Some(v) = cache.lock().get(&key) {
-        return v.clone();
+        return Ok(v.clone());
     }
-    let result = render_snippet_svg(code, mode, root);
-    let mut c = cache.lock();
-    if c.len() > 1000 {
-        c.clear();
+    let (svg, uses_files) = render_snippet_svg(code, mode, root)?;
+    if !uses_files {
+        let mut c = cache.lock();
+        if c.len() > 1000 {
+            c.clear();
+        }
+        c.insert(key, svg.clone());
     }
-    c.insert(key, result.clone());
-    result
+    Ok(svg)
 }
 
-/// Rendert einen Typst-Schnipsel als SVG (Farben folgen `currentColor`).
-pub fn render_snippet_svg(code: &str, mode: &str, root: Option<PathBuf>) -> Option<String> {
+/// Rendert einen Typst-Schnipsel als SVG (Farben folgen `currentColor`). Der
+/// zweite Wert sagt, ob er Dateien des Dokuments einbindet.
+fn render_snippet_svg(code: &str, mode: &str, root: Option<PathBuf>) -> Result<(String, bool), String> {
     let preamble = "#set page(width: auto, height: auto, margin: 0pt, fill: none)\n#set text(font: (\"Inter\", \"New Computer Modern Math\"), size: 11pt)\n#show math.equation: set text(font: \"New Computer Modern Math\")\n";
     let body = match mode {
         "math-inline" => format!("${}$", code.trim()),
@@ -210,11 +226,14 @@ pub fn render_snippet_svg(code: &str, mode: &str, root: Option<PathBuf>) -> Opti
         _ => format!("#set page(margin: 2pt)\n{code}"),
     };
     let world = SnippetWorld::new(format!("{preamble}{body}"), snippet_fonts(), root);
-    let doc: PagedDocument = typst::compile(&world).output.ok()?;
-    let page = doc.pages().first()?;
+    let doc: PagedDocument = typst::compile(&world).output.map_err(|errors| {
+        let e = errors.first().map(|e| e.message.to_string()).unwrap_or_default();
+        crate::project::localize_typst_message(&e)
+    })?;
+    let page = doc.pages().first().ok_or_else(String::new)?;
     let svg = typst_svg::svg(page, &typst_svg::SvgOptions::default());
     let svg = svg
         .replace("fill=\"#000000\"", "fill=\"currentColor\"")
         .replace("stroke=\"#000000\"", "stroke=\"currentColor\"");
-    Some(svg)
+    Ok((svg, world.uses_files()))
 }

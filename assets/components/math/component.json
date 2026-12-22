@@ -7,7 +7,8 @@
   "selfClosing": true,
   "typst": "ts-math-inline",
   "attributes": {
-    "formula": { "type": "String", "required": true, "description": "Formel in Typst-Mathe-Syntax" }
+    "formula": { "type": "String", "required": true, "description": "Formel in Typst-Mathe-Syntax" },
+    "alt": { "type": "String", "description": "Beschreibung für Screenreader; ohne Angabe dient die Formel selbst" }
   },
   "snippet": "{% math formula=\"${a^2 + b^2 = c^2}\" /%}",
   "en": {
@@ -15,7 +16,8 @@
     "description": "Mathematical formula in Typst notation, e.g. `a^2 + b^2 = c^2`. For display formulas, use a ```math code block.",
     "category": "Inline",
     "attributes": {
-      "formula": "Formula in Typst math syntax"
+      "formula": "Formula in Typst math syntax",
+      "alt": "Description for screen readers; defaults to the formula itself"
     }
   }
 }

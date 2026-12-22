@@ -65,6 +65,8 @@ pub struct OutlineEntry {
 #[serde(rename_all = "camelCase")]
 pub struct CompileResult {
     pub ok: bool,
+    /// Das PDF ließ sich nicht setzen: `pages` zeigt den letzten Stand davor.
+    pub stale: bool,
     pub kind: DocKind,
     pub version: u64,
     pub duration_ms: u64,
@@ -72,6 +74,15 @@ pub struct CompileResult {
     pub pages: Vec<PageMeta>,
     pub outline: Vec<OutlineEntry>,
     pub html: bool,
+}
+
+/// HTML5-Paket (ZIP).
+#[derive(Debug)]
+pub struct HtmlExport {
+    pub data: Vec<u8>,
+    pub name: String,
+    /// Das Paket sollte das PDF enthalten, es ließ sich aber nicht erzeugen: der Grund.
+    pub pdf_error: Option<String>,
 }
 
 /// Für die HTML-Vorschau gebaute Seiten.
@@ -156,6 +167,7 @@ impl Document {
             Ok(r) => r,
             Err(e) => CompileResult {
                 ok: false,
+                stale: true,
                 kind: self.manifest().map(|m| m.document.kind).unwrap_or_default(),
                 version,
                 duration_ms: 0,
@@ -208,12 +220,14 @@ impl Document {
         world.reset();
 
         let mut diagnostics = Vec::new();
+        let mut fallbacks = Vec::new();
         let mut outline = Vec::new();
         let mut html = false;
 
         if manifest.document.kind == DocKind::Markdoc {
             let prepared = prepare_markdoc(&self.root, &manifest, world, MarkdocMode::Preview)?;
             diagnostics.extend(prepared.diagnostics);
+            fallbacks = prepared.fallbacks;
             // Erzeugte Seiten (Startseite) haben keine Quelle und erscheinen nicht in der Gliederung.
             outline = prepared
                 .output
@@ -262,13 +276,12 @@ impl Document {
 
         let world = st.world.as_ref().unwrap();
         let has_markdoc_errors = diagnostics.iter().any(|d: &Diagnostic| d.severity == "error" && d.source == "markdoc");
-        let mut ok = false;
+        let mut stale = false;
         if manifest.pdf.enabled || manifest.document.kind == DocKind::Typst {
             let Warned { output, warnings } = typst::compile::<PagedDocument>(world);
             let ctx = MapCtx { line_map: &st.line_map, header_lines: st.header_lines, manifest: manifest_name(&self.root) };
             match output {
                 Ok(doc) => {
-                    ok = true;
                     let hashes: Vec<u128> = doc.pages().iter().map(hash128).collect();
                     st.svg_cache.retain(|h, _| hashes.contains(h));
                     st.png_cache.retain(|(h, _), _| hashes.contains(h));
@@ -276,6 +289,7 @@ impl Document {
                     st.paged = Some(Arc::new(doc));
                 }
                 Err(errors) => {
+                    stale = true;
                     for e in errors.iter() {
                         diagnostics.push(convert_diagnostic(world, e, &ctx));
                     }
@@ -284,13 +298,13 @@ impl Document {
             for w in warnings.iter() {
                 diagnostics.push(convert_diagnostic(world, w, &ctx));
             }
-        } else {
-            ok = true;
         }
+        let html_failed = add_fallbacks(&mut diagnostics, fallbacks);
         dedup_diagnostics(&mut diagnostics);
 
         Ok(CompileResult {
-            ok: ok && !has_markdoc_errors,
+            ok: !stale && !has_markdoc_errors && !html_failed,
+            stale,
             kind: manifest.document.kind,
             version: 0,
             duration_ms: 0,
@@ -504,23 +518,43 @@ impl Document {
         let mut world = DocWorld::new(&self.root, &main, inputs);
         let mut line_map = vec![];
         let mut header_lines = 0;
+        // Von der Engine gefundene Ursachen (Bilder ohne Alternativtext) samt Fundstelle.
+        let mut causes = vec![];
         if manifest.document.kind == DocKind::Markdoc {
             let prepared = prepare_markdoc(&self.root, &manifest, &mut world, MarkdocMode::Pdf)?;
             line_map = prepared.output.line_map;
             header_lines = prepared.header_lines;
+            causes = prepared.diagnostics;
+            causes.retain(|d| d.source == "engine" && d.severity == "error");
         }
         let Warned { output, .. } = typst::compile::<PagedDocument>(&world);
-        let doc = output.map_err(|errors| {
+        // Fundstellen im Projekt, für Fehler beim Setzen wie beim Schreiben des PDFs.
+        let describe = |errors: &[SourceDiagnostic]| {
             let ctx = MapCtx { line_map: &line_map, header_lines, manifest: manifest_name(&self.root) };
-            let msgs: Vec<String> = errors
-                .iter()
-                .take(5)
-                .map(|e| {
-                    let d = convert_diagnostic(&world, e, &ctx);
-                    format!("{}:{}: {}", d.path, d.line.unwrap_or(0), d.message)
-                })
-                .collect();
-            let msgs = msgs.join("\n");
+            let mut msgs: Vec<String> = Vec::new();
+            // Zu einem Bild ohne Alternativtext nennt Typst nur die Stelle in der
+            // Bibliothek; ist die Ursache bekannt, steht stattdessen sie da.
+            let no_alt = |e: &SourceDiagnostic| e.message.contains("missing alt text");
+            let causes = if errors.iter().any(no_alt) { causes.as_slice() } else { &[] };
+            let found = errors.iter().filter_map(|e| {
+                let d = convert_diagnostic(&world, e, &ctx);
+                let in_library = d.path.starts_with('@') || d.path.starts_with("__sqritto__/");
+                (causes.is_empty() || !no_alt(e) || !in_library).then_some(d)
+            });
+            for d in causes.iter().cloned().chain(found) {
+                let msg = match d.line {
+                    Some(l) => format!("{}:{l}: {}", d.path, d.message),
+                    None => d.message,
+                };
+                if !msgs.contains(&msg) {
+                    msgs.push(msg);
+                }
+            }
+            msgs.truncate(5);
+            msgs.join("\n")
+        };
+        let doc = output.map_err(|errors| {
+            let msgs = describe(&errors);
             anyhow!(tr!("Das Dokument enthält Fehler:\n{msgs}", "The document contains errors:\n{msgs}"))
         })?;
         let standards = match manifest.pdf.standard.as_deref().filter(|s| !s.is_empty()) {
@@ -549,8 +583,8 @@ impl Document {
             ..Default::default()
         };
         let pdf = typst_pdf::pdf(&doc, &options).map_err(|errors| {
-            let msgs = errors.iter().map(|e| e.message.to_string()).collect::<Vec<_>>().join("; ");
-            anyhow!(tr!("PDF-Export fehlgeschlagen: {msgs}", "PDF export failed: {msgs}"))
+            let msgs = describe(&errors);
+            anyhow!(tr!("PDF-Export fehlgeschlagen:\n{msgs}", "PDF export failed:\n{msgs}"))
         })?;
         st.paged.get_or_insert_with(|| Arc::new(doc));
         let name = manifest
@@ -561,16 +595,20 @@ impl Document {
         Ok((pdf, name))
     }
 
-    /// Erzeugt das HTML5-Paket als ZIP.
-    pub fn export_html(&self) -> Result<(Vec<u8>, String)> {
+    /// Erzeugt das HTML5-Paket als ZIP. Scheitert dabei nur das beigelegte PDF,
+    /// entsteht das Paket ohne PDF (und ohne Link darauf).
+    pub fn export_html(&self) -> Result<HtmlExport> {
         let manifest = self.manifest()?;
         if manifest.document.kind != DocKind::Markdoc {
             bail!("{}", tr!("HTML-Export ist nur für Markdoc-Dokumente verfügbar.", "HTML export is only available for Markdoc documents."));
         }
-        let pdf = if manifest.html.include_pdf && manifest.pdf.enabled {
-            self.export_pdf().ok()
+        let (pdf, pdf_error) = if manifest.html.include_pdf && manifest.pdf.enabled {
+            match self.export_pdf() {
+                Ok(pdf) => (Some(pdf), None),
+                Err(e) => (None, Some(format!("{e:#}"))),
+            }
         } else {
-            None
+            (None, None)
         };
         let mut world = DocWorld::new(&self.root, GENERATED_MAIN, inputs_from(&manifest.variables));
         let prepared = prepare_markdoc(
@@ -579,7 +617,7 @@ impl Document {
             &mut world,
             MarkdocMode::Html { pdf_name: pdf.as_ref().map(|(_, n)| n.clone()) },
         )?;
-        let errors: Vec<_> = prepared.diagnostics.iter().filter(|d| d.severity == "error").collect();
+        let errors: Vec<_> = prepared.diagnostics.iter().chain(&prepared.fallbacks).filter(|d| d.severity == "error").collect();
         if !errors.is_empty() {
             let msgs = errors.iter().take(5).map(|d| format!("{}:{}: {}", d.path, d.line.unwrap_or(0), d.message)).collect::<Vec<_>>().join("\n");
             bail!("{}", tr!("Das Dokument enthält Fehler:\n{msgs}", "The document contains errors:\n{msgs}"));
@@ -630,17 +668,17 @@ impl Document {
         files.sort();
         files.dedup();
         for rel in files {
-            let Some(path) = safe_join(&self.root, &rel) else { continue };
-            if let Ok(data) = std::fs::read(&path) {
-                add(&mut zip, &rel, &data)?;
-            }
+            // Fehlende Dateien sind schon gemeldet; Links darauf bleiben tot.
+            let Some(path) = document_file(&self.root, &rel) else { continue };
+            let data = std::fs::read(&path).with_context(|| tr!("{rel} konnte nicht gelesen werden", "Could not read {rel}"))?;
+            add(&mut zip, &rel, &data)?;
         }
         if let Some((data, name)) = &pdf {
             add(&mut zip, name, data)?;
         }
-        let bytes = zip.finish()?.into_inner();
+        let data = zip.finish()?.into_inner();
         let name = manifest.html.filename.clone().unwrap_or_else(|| format!("{base}-html.zip"));
-        Ok((bytes, name))
+        Ok(HtmlExport { data, name, pdf_error })
     }
 
     /// Exportiert die erzeugten Typst-Quellen eines Markdoc-Dokuments.
@@ -669,6 +707,8 @@ pub enum MarkdocMode {
 pub struct Prepared {
     pub output: BuildOutput,
     pub diagnostics: Vec<Diagnostic>,
+    /// Fehler, die Typst beim Erzeugen des PDFs auch selbst meldet (siehe `add_fallbacks`).
+    pub fallbacks: Vec<Diagnostic>,
     pub header_lines: usize,
     pub components: Vec<ComponentDef>,
     pub main_source: String,
@@ -798,6 +838,13 @@ pub fn prepare_markdoc(root: &Path, manifest: &Manifest, world: &mut DocWorld, m
         MarkdocMode::Html { pdf_name } => (false, true, pdf_name.clone()),
     };
     let typst_target = !matches!(mode, MarkdocMode::Html { .. }) && manifest.pdf.enabled;
+    // In der Vorschau ein Hinweis, beim PDF-Export der Grund für das Scheitern.
+    let require_alt = manifest
+        .pdf
+        .standard
+        .as_deref()
+        .is_some_and(|s| s.starts_with("ua"))
+        .then_some(if matches!(mode, MarkdocMode::Pdf) { "error" } else { "warning" });
     let nav: Vec<Json> = manifest
         .markdoc
         .nav
@@ -818,6 +865,7 @@ pub fn prepare_markdoc(root: &Path, manifest: &Manifest, world: &mut DocWorld, m
         "nav": nav,
         "targets": { "typst": typst_target, "html": html_target },
         "preview": preview,
+        "requireAlt": require_alt,
         "site": {
             "title": meta.title,
             "subtitle": meta.subtitle,
@@ -840,8 +888,26 @@ pub fn prepare_markdoc(root: &Path, manifest: &Manifest, world: &mut DocWorld, m
         },
     });
     let output = Engine::global().build(&input, Some(root.to_path_buf()))?;
+    let mut fallbacks = Vec::new();
+    if html_target
+        && let Some(logo) = logo.as_deref().filter(|l| !l.is_empty() && !l.contains(':'))
+        && document_file(root, logo).is_none()
+    {
+        fallbacks.push(Diagnostic {
+            path: manifest_name(root).into(),
+            line: None,
+            column: None,
+            end_line: None,
+            end_column: None,
+            severity: "error",
+            message: tr!("Logo der HTML-Ausgabe „{logo}“ wurde nicht gefunden.", "Logo “{logo}” of the HTML output was not found."),
+            hints: vec![],
+            source: "engine",
+        });
+    }
     for d in &output.diagnostics {
-        diagnostics.push(Diagnostic {
+        let list = if d.fallback { &mut fallbacks } else { &mut diagnostics };
+        list.push(Diagnostic {
             path: d.path.clone(),
             line: d.line,
             column: d.column,
@@ -865,7 +931,7 @@ pub fn prepare_markdoc(root: &Path, manifest: &Manifest, world: &mut DocWorld, m
     let main_source = format!("{header}{}", output.typst.as_deref().unwrap_or(""));
     world.set_virtual(GENERATED_MAIN, main_source.clone());
 
-    Ok(Prepared { output, diagnostics, header_lines, components, main_source })
+    Ok(Prepared { output, diagnostics, fallbacks, header_lines, components, main_source })
 }
 
 /// Variablen für Markdoc: eigene aus `sqritto.toml` und `document.*`.
@@ -1122,13 +1188,17 @@ pub(crate) fn convert_diagnostic(world: &DocWorld, d: &SourceDiagnostic, ctx: &M
         out.line = Some(l1);
     }
     // Typsts englische Meldungen nur in der deutschen Oberfläche übersetzen.
-    out.message = if crate::i18n::is_en() { message } else { translate_typst_message(&message) };
+    out.message = localize_typst_message(&message);
     out.hints = hints;
     out
 }
 
-fn translate_typst_message(m: &str) -> String {
-    let rules: [(&str, &str); 8] = [
+/// Typst-Meldung in der Sprache der Oberfläche (übersetzt häufige Meldungen).
+pub(crate) fn localize_typst_message(m: &str) -> String {
+    if crate::i18n::is_en() {
+        return m.to_string();
+    }
+    let rules: [(&str, &str); 9] = [
         ("file not found (searched at ", "Datei nicht gefunden (gesucht unter "),
         ("unknown variable: ", "Unbekannte Variable: "),
         ("unexpected argument: ", "Unerwartetes Argument: "),
@@ -1137,6 +1207,7 @@ fn translate_typst_message(m: &str) -> String {
         ("failed to download package", "Paket konnte nicht heruntergeladen werden"),
         ("package not found", "Paket nicht gefunden"),
         ("unclosed delimiter", "Nicht geschlossene Klammer"),
+        ("PDF/UA-1 error: missing alt text", "PDF/UA-1: Alternativtext fehlt (Bild oder Formel)"),
     ];
     for (en, de) in rules {
         if let Some(rest) = m.strip_prefix(en) {
@@ -1144,6 +1215,19 @@ fn translate_typst_message(m: &str) -> String {
         }
     }
     m.to_string()
+}
+
+/// Ergänzt Fehler, die Typst nicht schon selbst an derselben Stelle meldet –
+/// etwa weil kein PDF erzeugt wird oder nach dem ersten Fehler Schluss ist.
+/// Liefert, ob etwas dazugekommen ist.
+pub(crate) fn add_fallbacks(diagnostics: &mut Vec<Diagnostic>, fallbacks: Vec<Diagnostic>) -> bool {
+    let known = diagnostics.len();
+    for f in fallbacks {
+        if !diagnostics[..known].iter().any(|d| d.source == "typst" && d.severity == "error" && d.path == f.path && d.line == f.line) {
+            diagnostics.push(f);
+        }
+    }
+    diagnostics.len() > known
 }
 
 pub(crate) fn dedup_diagnostics(v: &mut Vec<Diagnostic>) {
@@ -1228,7 +1312,179 @@ pub fn safe_join(root: &Path, rel: &str) -> Option<PathBuf> {
     if out == root { None } else { Some(out) }
 }
 
+/// Vorhandene Datei des Dokuments, die eingebunden oder verlinkt werden darf
+/// (nicht aus dem Git- oder Datenordner).
+pub fn document_file(root: &Path, rel: &str) -> Option<PathBuf> {
+    if rel.split('/').any(|s| s == ".git" || crate::manifest::is_data_dir(s)) {
+        return None;
+    }
+    safe_join(root, rel).filter(|p| p.is_file())
+}
+
 #[allow(dead_code)]
 pub fn ensure_dir(p: &Path) -> Result<()> {
     std::fs::create_dir_all(p).with_context(|| tr!("Ordner {} konnte nicht angelegt werden", "Could not create folder {}", p.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+
+    use super::*;
+    use crate::testutil::TempDir;
+
+    const PNG: &[u8] = include_bytes!("../assets/icon/icon-128.png");
+
+    fn document(options: &str, page: &str) -> (TempDir, Document) {
+        let dir = TempDir::new();
+        dir.write("sqritto.toml", format!("[document]\ntitle = \"Test\"\nkind = \"markdoc\"\nlang = \"de\"\n{options}"));
+        dir.write("content/index.mdoc", page);
+        dir.write("assets/blatt eins.pdf", "Anhang");
+        dir.write("assets/bild.png", PNG);
+        let doc = Document::new("test".into(), dir.path().to_path_buf());
+        (dir, doc)
+    }
+
+    /// Meldungen als „Stufe Zeile Text“, nach Zeile sortiert.
+    fn messages(r: &CompileResult) -> Vec<String> {
+        let mut list: Vec<_> = r.diagnostics.iter().map(|d| (d.line, format!("{} {}", d.severity, d.message))).collect();
+        list.sort();
+        list.into_iter().map(|(l, m)| format!("{} {m}", l.unwrap_or(0))).collect()
+    }
+
+    const BROKEN: &str = "# Start\n\n[Seite](fehlt.mdoc)\n\n[Anhang](../assets/fehlt.pdf)\n\n![Bild](../assets/fehlt.png)\n\n```math\na + unbekannt\n```\n";
+
+    #[test]
+    fn html_only_reports_problems() {
+        let (dir, doc) = document("\n[pdf]\nenabled = false\n", BROKEN);
+        let r = doc.compile();
+        assert!(!r.ok && !r.stale);
+        assert_eq!(
+            messages(&r),
+            [
+                "3 warning Verweisziel „fehlt.mdoc“ wurde nicht gefunden.",
+                "5 warning Verweisziel „../assets/fehlt.pdf“ wurde nicht gefunden.",
+                "7 error Datei „../assets/fehlt.png“ wurde nicht gefunden.",
+                "9 error Formel „a + unbekannt“ ist ungültig: Unbekannte Variable: unbekannt",
+            ]
+        );
+        assert!(doc.export_html().is_err());
+
+        // Nach dem Beheben verschwinden die Meldungen, auch für neu angelegte Dateien.
+        dir.write("assets/fehlt.pdf", "da");
+        dir.write("assets/fehlt.png", PNG);
+        dir.write("content/index.mdoc", BROKEN.replace("fehlt.mdoc", "index.mdoc").replace("unbekannt", "b"));
+        let r = doc.compile();
+        assert!(r.ok, "{:?}", messages(&r));
+        assert_eq!(messages(&r), [""; 0]);
+    }
+
+    #[test]
+    fn typst_errors_are_not_repeated() {
+        let (_dir, doc) = document("", BROKEN);
+        let r = doc.compile();
+        assert!(!r.ok && r.stale);
+        for line in [3, 5, 7, 9] {
+            let n = r.diagnostics.iter().filter(|d| d.line == Some(line)).count();
+            assert_eq!(n, 1, "Zeile {line}: {:?}", messages(&r));
+        }
+    }
+
+    #[test]
+    fn html_package_contains_linked_files() {
+        let (_dir, doc) = document(
+            "\n[pdf]\nenabled = false\n",
+            "# Start\n\n[Blatt](<../assets/blatt eins.pdf>) und [Seite 2](../assets/blatt%20eins.pdf#page=2)\n",
+        );
+        assert_eq!(messages(&doc.compile()), [""; 0]);
+        let export = doc.export_html().unwrap();
+        assert_eq!(export.pdf_error, None);
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(export.data)).unwrap();
+        let names: Vec<String> = zip.file_names().map(str::to_string).collect();
+        assert!(names.iter().any(|n| n.ends_with("assets/blatt eins.pdf")), "{names:?}");
+        let pages: String = names
+            .iter()
+            .filter(|n| n.ends_with(".html"))
+            .map(|n| {
+                let mut s = String::new();
+                zip.by_name(n).unwrap().read_to_string(&mut s).unwrap();
+                s
+            })
+            .collect();
+        assert!(pages.contains("href=\"assets/blatt%20eins.pdf\""));
+        assert!(pages.contains("href=\"assets/blatt%20eins.pdf#page=2\""));
+    }
+
+    #[test]
+    fn internal_files_cannot_be_linked() {
+        let (dir, _doc) = document("", "");
+        dir.write(".git/config", "geheim");
+        dir.write(".sqritto/cache", "intern");
+        for rel in [".git/config", "/.git/config", "assets/../.git/config", ".sqritto/cache", "../x", "assets"] {
+            assert!(document_file(dir.path(), rel).is_none(), "{rel}");
+        }
+        assert!(document_file(dir.path(), "/assets/bild.png").is_some());
+    }
+
+    const UA: &str = "\n[pdf]\nstandard = \"ua-1\"\n";
+
+    #[test]
+    fn accessible_pdf_with_formulas() {
+        let page = "# Start\n\nInline {% math formula=\"a^2\" /%}.\n\n```math\nb^2\n```\n\n```math {% alt=\"c im Quadrat\" %}\nc^2\n```\n\n![Bild](../assets/bild.png)\n";
+        let (_dir, doc) = document(UA, page);
+        assert_eq!(messages(&doc.compile()), [""; 0]);
+        doc.export_pdf().unwrap();
+    }
+
+    #[test]
+    fn accessible_pdf_names_images_without_alt() {
+        let (_dir, doc) = document(UA, "# Start\n\n![](../assets/bild.png)\n\n{% figure src=\"/assets/bild.png\" /%}\n");
+        let r = doc.compile();
+        assert!(r.ok);
+        assert_eq!(
+            messages(&r),
+            [
+                "3 warning Bild „../assets/bild.png“ hat keinen Alternativtext. PDF/UA verlangt ihn.",
+                "5 warning Bild „/assets/bild.png“ hat keinen Alternativtext. PDF/UA verlangt ihn.",
+            ]
+        );
+        assert_eq!(
+            doc.export_pdf().unwrap_err().to_string(),
+            "PDF-Export fehlgeschlagen:\n\
+             content/index.mdoc:3: Bild „../assets/bild.png“ hat keinen Alternativtext. PDF/UA verlangt ihn.\n\
+             content/index.mdoc:5: Bild „/assets/bild.png“ hat keinen Alternativtext. PDF/UA verlangt ihn."
+        );
+    }
+
+    #[test]
+    fn html_package_says_when_the_pdf_is_missing() {
+        let pdfs = |page: &str| {
+            let (_dir, doc) = document(UA, page);
+            let export = doc.export_html().unwrap();
+            let zip = zip::ZipArchive::new(std::io::Cursor::new(export.data)).unwrap();
+            (zip.file_names().filter(|n| n.ends_with(".pdf")).count(), export.pdf_error)
+        };
+        assert_eq!(pdfs("# Start\n"), (1, None));
+        let reason = "PDF-Export fehlgeschlagen:\ncontent/index.mdoc:3: Bild „../assets/bild.png“ hat keinen Alternativtext. PDF/UA verlangt ihn.";
+        assert_eq!(pdfs("# Start\n\n![](../assets/bild.png)\n"), (0, Some(reason.into())));
+    }
+
+    /// Alle Markdoc-Vorlagen lassen sich barrierefrei exportieren, samt Logo.
+    #[test]
+    fn templates_export_as_accessible_pdf() {
+        for id in ["techdoc", "arc42", "bericht", "protokoll", "leer-markdoc"] {
+            let dir = TempDir::new();
+            let vars = crate::templates::Vars { title: "Test".into(), author: "Test".into(), lang: "de".into() };
+            crate::templates::instantiate(dir.path(), id, dir.path(), &vars).unwrap();
+            dir.write("assets/test-logo.png", PNG);
+            let mut m: toml::Table = std::fs::read_to_string(dir.path().join("sqritto.toml")).unwrap().parse().unwrap();
+            let pdf = m.entry("pdf").or_insert(toml::Table::new().into()).as_table_mut().unwrap();
+            pdf.insert("standard".into(), "ua-1".into());
+            let options = pdf.entry("options").or_insert(toml::Table::new().into()).as_table_mut().unwrap();
+            options.insert("logo".into(), "assets/test-logo.png".into());
+            dir.write("sqritto.toml", m.to_string());
+            let doc = Document::new("test".into(), dir.path().to_path_buf());
+            doc.export_pdf().unwrap_or_else(|e| panic!("{id}: {e:#}"));
+        }
+    }
 }

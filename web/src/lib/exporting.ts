@@ -7,6 +7,12 @@ export type ExportFormat = 'pdf' | 'html' | 'typst';
 
 const EXT: Record<ExportFormat, string> = { pdf: 'pdf', html: 'zip', typst: 'typ' };
 
+/** Das HTML-Paket ist entstanden, aber ohne das gewünschte PDF. */
+function warnMissingPdf(reason?: string | null) {
+  if (!reason) return;
+  useToasts.getState().push({ kind: 'warning', title: t('Das PDF fehlt im HTML-Paket'), description: reason, duration: 12000 });
+}
+
 /**
  * Exportiert ein Dokument. Im App-Fenster mit nativem „Speichern unter“,
  * im Browser als Download.
@@ -24,10 +30,12 @@ export async function exportDocument(id: string, format: ExportFormat, title: st
         action: { label: t('Im Ordner zeigen'), run: () => void api.revealFile(path) },
         duration: 7000,
       });
+      warnMissingPdf(res.pdfError);
       return;
     }
-    const name = await download(api.exportUrl(id, format), `${title}.${EXT[format]}`);
+    const { name, pdfError } = await download(api.exportUrl(id, format), `${title}.${EXT[format]}`);
     toast.success(t('Export abgeschlossen'), name);
+    warnMissingPdf(pdfError);
   } catch (e) {
     toast.error(t('Export fehlgeschlagen'), e);
   }

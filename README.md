@@ -27,9 +27,9 @@ Starts the local app in its own window. Starting it a second time brings the ope
 | Command | Purpose |
 | --- | --- |
 | `sqritto` | Start the local app (`--workspace <folder>`, `--port`, `--no-open`, `--browser` to use the browser instead of the app window) |
-| `sqritto serve --host 0.0.0.0 --port 8080` | Run as a server. Without `--token`, an access token is generated and printed; use `--no-auth` only behind a reverse proxy with authentication. In server mode only documents inside the workspace are accessible. |
+| `sqritto serve --host 0.0.0.0 --port 8080` | Run as a server. Without `--token`, an access token is generated and printed; use `--no-auth` only behind a reverse proxy with authentication. In server mode only documents inside the workspace are accessible. If two people change the same file at the same time, nothing is overwritten: the editor shows both versions and asks which one to keep. |
 | `sqritto build ./handbook` | Build the PDF (and the HTML ZIP) into `./handbook/dist/` |
-| `sqritto build ./handbook --pdf out.pdf --html site.zip --typst out.typ` | Produce specific outputs; exits with an error code if the document contains errors |
+| `sqritto build ./handbook --pdf out.pdf --html site.zip --typst out.typ` | Produce specific outputs; exits with an error code if the document contains errors, such as missing images or invalid formulas. Links to missing pages, headings or files are reported as warnings. |
 
 Environment variables: `SQRITTO_WORKSPACE`, `SQRITTO_HOST`, `SQRITTO_PORT`, `SQRITTO_TOKEN`, `SQRITTO_LANGUAGE` (`de`, `en` or `system`), `SQRITTO_CONFIG_DIR` (a separate settings folder, e.g. for tests), `SQRITTO_NO_OPEN` (same as `--no-open`) and `SQRITTO_UPDATE_URL` (a different address for the update check, see [Updates](#updates)).
 
@@ -78,9 +78,11 @@ options = { toc = true, numbering = true, accent = "#2563eb", logo = "assets/log
 [html]
 enabled = true
 accent = "#2c5fd4"
-include_pdf = true
+include_pdf = true                    # add the PDF to the ZIP (left out with a warning if it cannot be created)
 landing = true                        # landing page with chapter overview (index.html)
 ```
+
+With `standard = "ua-1"` (accessible PDF) every image needs alternative text: `![Description](image.png)` or `alt="…"` on elements. Images without it are listed under problems.
 
 With `landing = true` (the default), `index.html` becomes a landing page with title, subtitle, description, version and date from `[document]` plus an overview of all chapters. The page `index.mdoc` then appears as the first chapter, named after its title.
 
@@ -99,7 +101,7 @@ Markdoc is Markdown with tags. Besides regular Markdown (headings, lists, tables
 | Cards | `{% cards columns=2 %}{% card title="Start" href="index.mdoc" %}…{% /card %}{% /cards %}` |
 | Figure | `{% figure src="/assets/x.svg" caption="…" width="60%" /%}` |
 | Badge, keyboard shortcut | `{% badge color="green" %}Stable{% /badge %}`, `{% kbd keys="Ctrl+S" /%}` |
-| Formula | `{% math formula="a^2 + b^2 = c^2" /%}` or ```` ```math ```` (Typst math, rendered as SVG in HTML) |
+| Formula | `{% math formula="a^2 + b^2 = c^2" /%}` or ```` ```math ```` (Typst math, rendered as SVG in HTML); `alt="…"` sets the text for screen readers, ```` ```math {% alt="…" %} ```` for blocks (default: the formula itself) |
 | Footnote | `{% footnote %}…{% /footnote %}` |
 | Architecture decision | `{% decision id="ADR-001" title="…" status="accepted" %}…{% /decision %}` |
 | API endpoint | `{% endpoint method="GET" path="/api/v1/customers" %}…{% /endpoint %}` |

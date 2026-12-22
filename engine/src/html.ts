@@ -2,14 +2,17 @@
 
 import type { RenderableTreeNode, Tag } from '@markdoc/markdoc';
 import type { ComponentDef } from './types';
-import type { LinkResolver } from './links';
+import type { LinkResolver, LinkTarget } from './links';
 import { renderTemplate } from './template';
 import { escapeHtml, isExternalUrl, isTag, resolveDocPath, textOf } from './util';
-import type { Lang } from './i18n';
+import { ui, type Lang } from './i18n';
 
 export interface HostApi {
   highlight?(code: string, lang: string): string | null | undefined;
-  typstSvg?(code: string, mode: string): string | null | undefined;
+  /** Setzt Typst-Code als SVG; bei Fehlern steht in `error` die Meldung. */
+  typstSvg?(code: string, mode: string): { svg?: string; error?: string };
+  /** Gibt es die Datei im Dokument? */
+  fileExists?(path: string): boolean;
   /** Sprache der Oberfläche (`de` oder `en`) für Meldungen. */
   uiLang?(): string;
 }
@@ -20,10 +23,15 @@ export interface HtmlCtx {
   links: LinkResolver;
   components: Map<string, ComponentDef>;
   host: HostApi;
-  assets: Set<string>;
   /** Sprache der Beschriftungen (Dokumentsprache). */
   lang: Lang;
   warn(message: string, line?: number): void;
+  /** Fehler, den auch Typst beim Erzeugen des PDFs meldet. */
+  fail(message: string): void;
+  /** Vermerkt eine eingebundene Datei (`shown`: Schreibweise in der Quelle). */
+  useFile(path: string, shown: string): void;
+  /** Vermerkt eine verlinkte Datei (z. B. einen Anhang). */
+  linkFile(path: string, href: string): void;
   uid(): string;
 }
 
@@ -118,18 +126,31 @@ function taskLabel(done: boolean, lang: Lang): string {
   return done ? 'Done: ' : 'To do: ';
 }
 
+/** Setzt eine Formel oder Typst-Code als SVG; ohne Ergebnis bleibt der Quelltext stehen. */
+function typstSvg(code: string, mode: string, ctx: HtmlCtx): string | undefined {
+  const r = ctx.host.typstSvg?.(code, mode);
+  if (r?.error) {
+    ctx.fail(
+      mode === 'markup'
+        ? ui(`Typst-Code ist fehlerhaft: ${r.error}`, `Invalid Typst code: ${r.error}`)
+        : ui(`Formel „${code.trim()}“ ist ungültig: ${r.error}`, `Invalid formula “${code.trim()}”: ${r.error}`),
+    );
+  }
+  return r?.svg;
+}
+
 function renderFence(node: Tag, ctx: HtmlCtx): string {
   const a = node.attributes;
   const code = String(a.content ?? '');
   const lang = String(a.language ?? '');
   const line = a['data-line'];
   if ((lang === 'typst' || lang === 'typ') && a.render) {
-    const svg = ctx.host.typstSvg?.(code, 'markup');
+    const svg = typstSvg(code, 'markup', ctx);
     return `<div class="ts-typst-render"${attrs({ 'data-line': line })}>${svg ?? `<pre>${escapeHtml(code)}</pre>`}</div>`;
   }
   if (lang === 'math') {
-    const svg = ctx.host.typstSvg?.(code, 'math-block');
-    return `<div class="ts-math ts-math--block"${attrs({ 'data-line': line })}>${svg ?? `<pre class="ts-math__fallback">${escapeHtml(code)}</pre>`}</div>`;
+    const svg = typstSvg(code, 'math-block', ctx);
+    return `<div class="ts-math ts-math--block" role="math" aria-label="${escapeHtml(String(a.alt || code))}"${attrs({ 'data-line': line })}>${svg ?? `<pre class="ts-math__fallback">${escapeHtml(code)}</pre>`}</div>`;
   }
   let highlighted: string | null | undefined = null;
   try {
@@ -164,7 +185,7 @@ function assetUrl(src: string, ctx: HtmlCtx): string {
   if (isExternalUrl(src) || src.startsWith('data:')) return src;
   const [p, ...rest] = src.split(/(?=[?#])/);
   const path = resolveDocPath(ctx.pagePath, decodeURI(p));
-  ctx.assets.add(path);
+  ctx.useFile(path, src);
   return encodeURI(path) + rest.join('');
 }
 
@@ -184,34 +205,32 @@ function renderFigure(img: Tag, ctx: HtmlCtx, pAttrs: Record<string, unknown>): 
   }</figure>`;
 }
 
-function linkUrl(href: string, ctx: HtmlCtx): string {
+/** Löst ein Verweisziel auf und meldet Seiten, Anker und Dateien, die es nicht gibt. */
+function linkUrl(href: string, ctx: HtmlCtx): { kind: LinkTarget['kind']; url: string; broken?: boolean } {
   const target = ctx.links.resolve(ctx.pagePath, href);
-  if (target.kind === 'external') return href;
+  if (target.kind === 'external') return { kind: 'external', url: href };
   if (target.kind === 'page') {
     const sameP = target.slug === ctx.slug;
-    return (sameP ? '' : `${target.slug}.html`) + (target.anchor ? `#${encodeURIComponent(target.anchor)}` : sameP ? '#' : '');
+    const url = (sameP ? '' : `${target.slug}.html`) + (target.anchor ? `#${encodeURIComponent(target.anchor)}` : sameP ? '#' : '');
+    const label = target.anchor ? ctx.links.label(target.slug, target.anchor) : ctx.links.pageLabel(target.slug);
+    const broken = !ctx.links.hasAnchor(label);
+    if (broken) ctx.warn(ui(`Verweisziel „${href}“ wurde nicht gefunden.`, `Link target “${href}” was not found.`));
+    return { kind: 'page', url, broken };
   }
-  return assetUrl(target.path, ctx);
+  // Der Pfad gilt schon ab dem Dokumentordner, wie in der exportierten Site.
+  ctx.linkFile(target.path, href);
+  return { kind: 'file', url: encodeURI(target.path) + (target.query ?? '') + (target.anchor ? `#${target.anchor}` : '') };
 }
 
 function renderLink(node: Tag, inner: string, ctx: HtmlCtx): string {
   const href = String(node.attributes.href ?? '');
   const title = node.attributes.title ? ` title="${escapeHtml(String(node.attributes.title))}"` : '';
-  const target = ctx.links.resolve(ctx.pagePath, href);
-  if (target.kind === 'external') {
+  const { kind, url, broken } = linkUrl(href, ctx);
+  if (kind === 'external') {
     const ext = /^https?:/i.test(href);
     return `<a href="${escapeHtml(href)}"${title}${ext ? ' class="ts-external" target="_blank" rel="noopener noreferrer"' : ''}>${inner}</a>`;
   }
-  if (target.kind === 'page') {
-    const sameP = target.slug === ctx.slug;
-    const url = (sameP ? '' : `${target.slug}.html`) + (target.anchor ? `#${encodeURIComponent(target.anchor)}` : sameP ? '#' : '');
-    const label = target.anchor ? ctx.links.label(target.slug, target.anchor) : ctx.links.pageLabel(target.slug);
-    if (!ctx.links.hasLabel(label)) {
-      return `<a href="${escapeHtml(url)}" class="ts-broken-link"${title}>${inner}</a>`;
-    }
-    return `<a href="${escapeHtml(url)}"${title}>${inner}</a>`;
-  }
-  const url = assetUrl(target.path, ctx) + (target.anchor ? `#${target.anchor}` : '');
+  if (kind === 'page') return `<a href="${escapeHtml(url)}"${broken ? ' class="ts-broken-link"' : ''}${title}>${inner}</a>`;
   return `<a href="${escapeHtml(url)}"${title} download>${inner}</a>`;
 }
 
@@ -228,7 +247,7 @@ function renderComponent(node: Tag, ctx: HtmlCtx): string {
   const a = { ...node.attributes };
   for (const [key, attr] of Object.entries(def.attributes ?? {})) {
     if (attr.asset && typeof a[key] === 'string' && a[key]) a[key] = assetUrl(a[key], ctx);
-    if (attr.link && typeof a[key] === 'string' && a[key]) a[key] = linkUrl(a[key], ctx);
+    if (attr.link && typeof a[key] === 'string' && a[key]) a[key] = linkUrl(a[key], ctx).url;
   }
   const context: Record<string, unknown> = {
     ...a,
@@ -240,8 +259,8 @@ function renderComponent(node: Tag, ctx: HtmlCtx): string {
     docLang: ctx.lang,
   };
   // Formeln über den Typst-Host als SVG darstellen (gleiches Ergebnis wie im PDF).
-  if (name === 'math' && ctx.host.typstSvg && typeof a.formula === 'string') {
-    const svg = ctx.host.typstSvg(a.formula, 'math-inline');
+  if (name === 'math' && typeof a.formula === 'string') {
+    const svg = typstSvg(a.formula, 'math-inline', ctx);
     if (svg) context.svg = svg;
   }
   let html = renderTemplate(def.html, context);

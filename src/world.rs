@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use chrono::{Datelike, Local};
@@ -259,13 +260,19 @@ pub struct SnippetWorld {
     main: Source,
     packages: Arc<SystemPackages>,
     root: Option<PathBuf>,
+    /// Wurde eine Datei des Dokuments gelesen?
+    uses_files: AtomicBool,
 }
 
 impl SnippetWorld {
     pub fn new(code: String, fonts: Arc<DocFonts>, root: Option<PathBuf>) -> Self {
         static LIB: OnceLock<LazyHash<Library>> = OnceLock::new();
         let library = LIB.get_or_init(|| LazyHash::new(Library::default())).clone();
-        Self { library, fonts, main: Source::new(file_id("/__snippet__.typ"), code), packages: packages(), root }
+        Self { library, fonts, main: Source::new(file_id("/__snippet__.typ"), code), packages: packages(), root, uses_files: AtomicBool::new(false) }
+    }
+
+    pub fn uses_files(&self) -> bool {
+        self.uses_files.load(Ordering::Relaxed)
     }
 }
 
@@ -290,10 +297,13 @@ impl World for SnippetWorld {
     fn file(&self, id: FileId) -> FileResult<Bytes> {
         match id.root() {
             VirtualRoot::Package(spec) => load_package_file(&self.packages, spec, id.vpath()),
-            VirtualRoot::Project => match &self.root {
-                Some(r) => FsRoot::new(r.clone()).load(id.vpath()),
-                None => Err(FileError::NotFound(id.vpath().get_without_slash().into())),
-            },
+            VirtualRoot::Project => {
+                self.uses_files.store(true, Ordering::Relaxed);
+                match &self.root {
+                    Some(r) => FsRoot::new(r.clone()).load(id.vpath()),
+                    None => Err(FileError::NotFound(id.vpath().get_without_slash().into())),
+                }
+            }
         }
     }
     fn font(&self, index: usize) -> Option<Font> {

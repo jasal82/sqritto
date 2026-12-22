@@ -9,6 +9,7 @@ import { Empty } from '../../ui';
 import { attachView, closeTab, elementName, fileKind, getView, isElementTab, openFile, refreshTree, tabOwns, useEditor } from './store';
 import { ElementEditor } from './element/ElementEditor';
 import { Toolbar } from './Toolbar';
+import { ConflictBanner } from './ConflictBanner';
 import { image as insertImage } from '../../editor/commands';
 
 export function EditorArea() {
@@ -50,6 +51,7 @@ export function EditorArea() {
         ))}
       </div>
       {(kind === 'markdoc' || kind === 'typst') && <Toolbar flavor={kind} />}
+      <ConflictBanner />
       {kind === 'element' ? (
         <ElementEditor key={active} name={elementName(active!)} />
       ) : (

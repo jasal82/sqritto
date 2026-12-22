@@ -29,7 +29,7 @@ import { navigate, routes } from '../../lib/router';
 import { toast, useApp } from '../../lib/store';
 import { Button, IconButton, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, prompt, Tip } from '../../ui';
 import { KindIcon } from '../common';
-import { hasUnsaved, refreshManifest, saveAndCompile, saveNow, setPanels, useEditor } from './store';
+import { readyToLeave, refreshManifest, saveAndCompile, saveNow, setPanels, useEditor } from './store';
 import { useGit } from './GitPanel';
 
 export function EditorHeader({
@@ -53,8 +53,7 @@ export function EditorHeader({
   }, [id, result?.version]);
 
   const back = async () => {
-    if (hasUnsaved()) await saveNow();
-    navigate(routes.library());
+    if (await readyToLeave()) navigate(routes.library());
   };
 
   const runExport = async (format: 'pdf' | 'html' | 'typst') => {

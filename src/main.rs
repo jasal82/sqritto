@@ -26,6 +26,8 @@ mod proc;
 mod project;
 mod server;
 mod templates;
+#[cfg(test)]
+mod testutil;
 mod update;
 mod world;
 
@@ -504,9 +506,12 @@ fn build(dir: PathBuf, pdf: Option<PathBuf>, html: Option<PathBuf>, typst: Optio
         println!("PDF:  {}", p.display());
     }
     if let Some(p) = html {
-        let (data, _) = doc.export_html()?;
-        std::fs::write(&p, data)?;
+        let export = doc.export_html()?;
+        std::fs::write(&p, export.data)?;
         println!("HTML: {}", p.display());
+        if let Some(e) = export.pdf_error {
+            eprintln!("{}", tr!("Warnung: Das PDF fehlt im HTML-Paket. {e}", "warning: The HTML package does not include the PDF. {e}"));
+        }
     }
     if let Some(p) = typst {
         std::fs::write(&p, doc.export_typst_source()?)?;

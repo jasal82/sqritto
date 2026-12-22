@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value as Json_, json};
 
 use super::api::doc;
-use super::{ApiError, ApiResult, AppState};
+use super::{ApiError, ApiResult, AppState, Client};
 use crate::git;
 
 pub fn router() -> Router<AppState> {
@@ -120,10 +120,12 @@ struct PathReq {
     path: String,
 }
 
-async fn discard(State(s): State<AppState>, Path(id): Path<String>, Json(req): Json<PathReq>) -> ApiResult<Json<Json_>> {
+async fn discard(State(s): State<AppState>, client: Client, Path(id): Path<String>, Json(req): Json<PathReq>) -> ApiResult<Json<Json_>> {
     let d = doc(&s, &id)?;
     s.watcher.note_write(&d.root.join(&req.path));
+    let path = req.path.clone();
     run(move || git::discard(&d.root, &req.path)).await?;
+    s.watcher.announce(&id, vec![path], &client.0);
     Ok(Json(json!({ "ok": true })))
 }
 

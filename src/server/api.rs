@@ -17,7 +17,7 @@ use serde_json::{Value as Json_, json};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
 
-use super::{ApiError, ApiResult, AppState, Event, files, gitapi, not_found};
+use super::{ApiError, ApiResult, AppState, Client, Event, files, gitapi, not_found};
 use crate::components;
 use crate::i18n::pick;
 use crate::library::CreateRequest;
@@ -118,9 +118,16 @@ async fn put_settings(State(s): State<AppState>, Json(body): Json<Json_>) -> Api
     Ok(Json(body))
 }
 
-async fn events(State(s): State<AppState>) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
+#[derive(Deserialize)]
+struct EventsQuery {
+    /// Kennung der Oberfläche; `EventSource` kann keine Kopfzeilen senden.
+    #[serde(default)]
+    client: String,
+}
+
+async fn events(State(s): State<AppState>, Query(q): Query<EventsQuery>) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
     let rx = s.events.subscribe();
-    let guard = super::ClientGuard::new(s.inner.clone());
+    let guard = super::ClientGuard::new(s.inner.clone(), q.client);
     let stream = BroadcastStream::new(rx).filter_map(move |ev| {
         let _connected = &guard;
         let ev: Event = ev.ok()?;
@@ -395,7 +402,7 @@ struct DeleteQuery {
 }
 
 async fn delete_document(State(s): State<AppState>, Path(id): Path<String>, Query(q): Query<DeleteQuery>) -> ApiResult<Json<Json_>> {
-    s.watcher.unwatch(&id);
+    s.watcher.remove(&id);
     let lib = s.library.clone();
     blocking(move || lib.remove(&id, q.files)).await?;
     let _ = s.events.send(Event::LibraryChanged);
@@ -409,10 +416,14 @@ async fn duplicate_document(State(s): State<AppState>, Path(id): Path<String>) -
     Ok(Json(json!(summary)))
 }
 
-async fn update_manifest(State(s): State<AppState>, Path(id): Path<String>, Json(patch): Json<Json_>) -> ApiResult<Json<Json_>> {
+async fn update_manifest(State(s): State<AppState>, client: Client, Path(id): Path<String>, Json(patch): Json<Json_>) -> ApiResult<Json<Json_>> {
     let d = doc(&s, &id)?;
-    s.watcher.note_write(&crate::manifest::manifest_path(&d.root));
-    let m = patch_manifest(&d.root, &patch)?;
+    let m = {
+        let _lock = s.write_lock.lock();
+        s.watcher.note_write(&crate::manifest::manifest_path(&d.root));
+        patch_manifest(&d.root, &patch)?
+    };
+    s.watcher.announce(&id, vec![crate::manifest::manifest_name(&d.root).to_string()], &client.0);
     Ok(Json(json!(m)))
 }
 
@@ -512,6 +523,15 @@ fn attachment(data: Vec<u8>, name: &str, mime: &str) -> Response {
         .unwrap()
 }
 
+/// Grund, warum das PDF im HTML-Paket fehlt (URL-kodiert, da Header nur ASCII erlauben).
+const PDF_ERROR_HEADER: &str = "x-sqritto-pdf-error";
+
+/// Kürzt die Meldung: Reverse-Proxys begrenzen die Größe der Header.
+fn brief(message: String) -> String {
+    const MAX: usize = 600;
+    if message.chars().count() <= MAX { message } else { message.chars().take(MAX).chain(['…']).collect() }
+}
+
 #[derive(Deserialize)]
 struct ExportQuery {
     #[serde(default)]
@@ -529,8 +549,12 @@ async fn export(State(s): State<AppState>, Path((id, format)): Path<(String, Str
             Ok(attachment(data, &name, "application/pdf"))
         }
         "html" => {
-            let (data, name) = blocking(move || d.export_html()).await?;
-            Ok(attachment(data, &name, "application/zip"))
+            let export = blocking(move || d.export_html()).await?;
+            let mut res = attachment(export.data, &export.name, "application/zip");
+            if let Some(e) = export.pdf_error {
+                res.headers_mut().insert(PDF_ERROR_HEADER, urlencoding::encode(&brief(e)).parse().expect("URL-kodiert"));
+            }
+            Ok(res)
         }
         "typst" => {
             let text = blocking(move || d.export_typst_source()).await?;
@@ -590,14 +614,14 @@ async fn complete(State(s): State<AppState>, Path(id): Path<String>, Json(r): Js
     Ok(Json(res.unwrap_or(Json_::Null)))
 }
 
-async fn watch(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Json_>> {
+async fn watch(State(s): State<AppState>, client: Client, Path(id): Path<String>) -> ApiResult<Json<Json_>> {
     let d = doc(&s, &id)?;
-    s.watcher.watch(&id, &d.root);
+    s.watcher.watch(&id, &d.root, &client.0);
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn unwatch(State(s): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Json_>> {
-    s.watcher.unwatch(&id);
+async fn unwatch(State(s): State<AppState>, client: Client, Path(id): Path<String>) -> ApiResult<Json<Json_>> {
+    s.watcher.unwatch(&id, &client.0);
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -615,9 +639,14 @@ async fn export_save(State(s): State<AppState>, Path((id, format)): Path<(String
         return Err(ApiError(StatusCode::FORBIDDEN, tr!("Nur im lokalen Modus verfügbar.", "Only available in local mode.")));
     }
     let d = doc(&s, &id)?;
+    let mut pdf_error = None;
     let (data, name) = match format.as_str() {
         "pdf" => blocking(move || d.export_pdf()).await?,
-        "html" => blocking(move || d.export_html()).await?,
+        "html" => {
+            let export = blocking(move || d.export_html()).await?;
+            pdf_error = export.pdf_error.map(brief);
+            (export.data, export.name)
+        }
         "typst" => {
             let text = blocking(move || d.export_typst_source()).await?;
             (text.into_bytes(), "main.typ".to_string())
@@ -638,7 +667,7 @@ async fn export_save(State(s): State<AppState>, Path((id, format)): Path<(String
     };
     let path = target.path().to_path_buf();
     tokio::fs::write(&path, data).await.map_err(|e| ApiError(StatusCode::BAD_REQUEST, tr!("Speichern fehlgeschlagen: {e}", "Saving failed: {e}")))?;
-    Ok(Json(json!({ "path": path.to_string_lossy() })))
+    Ok(Json(json!({ "path": path.to_string_lossy(), "pdfError": pdf_error })))
 }
 
 /// Desktop: PDF im Standardprogramm öffnen.
