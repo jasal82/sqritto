@@ -1,6 +1,6 @@
 {
   "name": "@sqritto/site",
-  "version": "0.9.1",
+  "version": "0.10.0",
   "private": true,
   "license": "MIT-0",
   "type": "module",
