@@ -59,6 +59,7 @@ pub struct OutlineEntry {
     pub slug: String,
     pub title: String,
     pub headings: Vec<crate::engine::Heading>,
+    pub figures: Vec<crate::engine::Figure>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -223,9 +224,11 @@ impl Document {
         let mut fallbacks = Vec::new();
         let mut outline = Vec::new();
         let mut html = false;
+        let mut fatal = false;
 
         if manifest.document.kind == DocKind::Markdoc {
             let prepared = prepare_markdoc(&self.root, &manifest, world, MarkdocMode::Preview)?;
+            fatal = prepared.output.diagnostics.iter().any(|d| d.fatal);
             diagnostics.extend(prepared.diagnostics);
             fallbacks = prepared.fallbacks;
             // Erzeugte Seiten (Startseite) haben keine Quelle und erscheinen nicht in der Gliederung.
@@ -239,6 +242,7 @@ impl Document {
                     slug: p.slug.clone(),
                     title: p.title.clone(),
                     headings: p.headings.clone(),
+                    figures: p.figures.clone(),
                 })
                 .collect();
             st.line_map = prepared.output.line_map.clone();
@@ -303,7 +307,7 @@ impl Document {
         dedup_diagnostics(&mut diagnostics);
 
         Ok(CompileResult {
-            ok: !stale && !has_markdoc_errors && !html_failed,
+            ok: !stale && !has_markdoc_errors && !fatal && !html_failed,
             stale,
             kind: manifest.document.kind,
             version: 0,
@@ -522,6 +526,11 @@ impl Document {
         let mut causes = vec![];
         if manifest.document.kind == DocKind::Markdoc {
             let prepared = prepare_markdoc(&self.root, &manifest, &mut world, MarkdocMode::Pdf)?;
+            let fatal: Vec<_> = prepared.output.diagnostics.iter().filter(|d| d.fatal).collect();
+            if !fatal.is_empty() {
+                let msgs = fatal.iter().take(5).map(|d| format!("{}:{}: {}", d.path, d.line.unwrap_or(0), d.message)).collect::<Vec<_>>().join("\n");
+                bail!("{}", tr!("Das Dokument enthält Fehler:\n{msgs}", "The document contains errors:\n{msgs}"));
+            }
             line_map = prepared.output.line_map;
             header_lines = prepared.header_lines;
             causes = prepared.diagnostics;
@@ -866,6 +875,7 @@ pub fn prepare_markdoc(root: &Path, manifest: &Manifest, world: &mut DocWorld, m
         "targets": { "typst": typst_target, "html": html_target },
         "preview": preview,
         "requireAlt": require_alt,
+        "numbering": numbering(root, manifest),
         "site": {
             "title": meta.title,
             "subtitle": meta.subtitle,
@@ -930,8 +940,29 @@ pub fn prepare_markdoc(root: &Path, manifest: &Manifest, world: &mut DocWorld, m
     let header_lines = header.matches('\n').count();
     let main_source = format!("{header}{}", output.typst.as_deref().unwrap_or(""));
     world.set_virtual(GENERATED_MAIN, main_source.clone());
+    for (path, content) in &output.files {
+        world.set_virtual(path, content.clone());
+    }
 
     Ok(Prepared { output, diagnostics, fallbacks, header_lines, components, main_source })
+}
+
+/// Nummerierung für die HTML-Ausgabe und Querverweise, passend zum PDF-Layout:
+/// `techdoc` und `arc42` zählen Abbildungen je Kapitel („3.2“), die anderen im
+/// ganzen Dokument. Eigene Vorlagen richten sich nach der, die sie einbinden.
+fn numbering(root: &Path, manifest: &Manifest) -> Json {
+    let template = manifest.pdf.template.trim();
+    let source = if template.starts_with('@') {
+        template.to_string()
+    } else {
+        document_file(root, template).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default()
+    };
+    let headings = manifest.pdf.options.get("numbering").and_then(Json::as_bool).unwrap_or(true);
+    let per_chapter = headings && ["@sqritto/techdoc:", "@sqritto/arc42:"].iter().any(|t| source.contains(t));
+    json!({
+        "headings": headings && manifest.html.numbering,
+        "figures": if per_chapter { "chapter" } else { "document" },
+    })
 }
 
 /// Variablen für Markdoc: eigene aus `sqritto.toml` und `document.*`.
@@ -1467,6 +1498,71 @@ mod tests {
         assert_eq!(pdfs("# Start\n"), (1, None));
         let reason = "PDF-Export fehlgeschlagen:\ncontent/index.mdoc:3: Bild „../assets/bild.png“ hat keinen Alternativtext. PDF/UA verlangt ihn.";
         assert_eq!(pdfs("# Start\n\n![](../assets/bild.png)\n"), (0, Some(reason.into())));
+    }
+
+    /// Inhalt der HTML-Seite `slug` im Paket.
+    fn page(export: HtmlExport, slug: &str) -> String {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(export.data)).unwrap();
+        let mut s = String::new();
+        zip.by_name(&format!("Test/{slug}.html")).unwrap().read_to_string(&mut s).unwrap();
+        s
+    }
+
+    const FIGURES: &str = "# Eins\n\nSiehe [](#ablauf), [](#preise) und [](#teil).\n\n![Bild](../assets/bild.png \"Foto\")\n\n\
+        ```mermaid {% #ablauf caption=\"Ablauf\" %}\nflowchart LR\n  A[Los] --> B\n```\n\n\
+        ## Teil\n\n{% table #preise caption=\"Preise\" %}\n| A |\n|---|\n| 1 |\n{% /table %}\n\n\
+        ```puml {% caption=\"Anmeldung\" %}\nAlice -> Bob : Hallo\n```\n";
+
+    /// Verweise, nummerierte Beschriftungen und Diagramme in beiden Ausgaben.
+    #[test]
+    fn references_and_diagrams() {
+        let (_dir, doc) = document(&format!("{UA}\n[html]\nlanding = false\n"), FIGURES);
+        let r = doc.compile();
+        assert_eq!(messages(&r), [""; 0]);
+        let figures: Vec<_> = r.outline[0].figures.iter().map(|f| (f.id.as_str(), f.label.as_str())).collect();
+        assert_eq!(figures, [("ablauf", "Abbildung 1.2"), ("preise", "Tabelle 1.1")]);
+        doc.export_pdf().unwrap();
+
+        let html = page(doc.export_html().unwrap(), "index");
+        assert!(html.contains("<a href=\"#ablauf\" class=\"ts-ref\">Abbildung\u{a0}1.2</a>, <a href=\"#preise\" class=\"ts-ref\">Tabelle\u{a0}1.1</a> und <a href=\"#teil\" class=\"ts-ref\">Abschnitt\u{a0}1.1</a>."), "{html}");
+        assert!(html.contains("<span class=\"ts-secno\">1.1</span> Teil"));
+        assert_eq!(html.matches("<svg role=\"img\"").count(), 2);
+        assert!(html.contains(">Los<") && html.contains(">Hallo<"));
+        // Jedes Diagramm hat eigene IDs.
+        assert!(html.contains("ts-dia1-") && !html.contains(crate::diagrams::ID_PREFIX));
+    }
+
+    #[test]
+    fn numbering_follows_layout_and_settings() {
+        let numbers = |options: &str| {
+            let (dir, doc) = document(options, FIGURES);
+            dir.write("theme/eigen.typ", "#import \"@sqritto/techdoc:0.1.0\": *\n");
+            let r = doc.compile();
+            assert_eq!(messages(&r), [""; 0]);
+            let o = &r.outline[0];
+            (o.figures[0].label.clone(), o.headings[1].number.clone().unwrap_or_default())
+        };
+        let expect = |figure: &str, heading: &str| (format!("Abbildung {figure}"), heading.to_string());
+        assert_eq!(numbers(""), expect("1.2", "1.1"));
+        assert_eq!(numbers("\n[pdf]\ntemplate = \"theme/eigen.typ\"\n"), expect("1.2", "1.1"));
+        assert_eq!(numbers("\n[pdf]\ntemplate = \"@sqritto/report:0.1.0\"\n"), expect("2", "1.1"));
+        assert_eq!(numbers("\n[pdf.options]\nnumbering = false\n"), expect("2", ""));
+        assert_eq!(numbers("\n[html]\nnumbering = false\n"), expect("1.2", ""));
+    }
+
+    /// Typst sieht fehlerhafte Diagramme nicht. Sie dürfen trotzdem nicht
+    /// unbemerkt als Quelltext im PDF landen.
+    #[test]
+    fn broken_diagrams_stop_both_exports() {
+        let (_dir, doc) = document("", "# Start\n\n```mermaid\nflowchart LR\n  A --> B[offen\n```\n\n```plantuml\n@startuml\nA -> B\n!include x.puml\n@enduml\n```\n");
+        let r = doc.compile();
+        assert!(!r.ok);
+        let lines: Vec<_> = r.diagnostics.iter().map(|d| (d.line, d.severity)).collect();
+        assert_eq!(lines, [(Some(5), "error"), (Some(11), "error")]);
+        let pdf = doc.export_pdf().unwrap_err().to_string();
+        assert!(pdf.starts_with("Das Dokument enthält Fehler:\ncontent/index.mdoc:5: Mermaid-Diagramm ist fehlerhaft: "), "{pdf}");
+        assert!(pdf.contains("\ncontent/index.mdoc:11: PlantUML-Diagramm ist fehlerhaft: „x.puml“ kann nicht eingebunden werden."), "{pdf}");
+        assert!(doc.export_html().is_err());
     }
 
     /// Alle Markdoc-Vorlagen lassen sich barrierefrei exportieren, samt Logo.

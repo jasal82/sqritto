@@ -3,7 +3,7 @@
 
 import Markdoc, { type Config, type Node, type Schema, type SchemaAttribute } from '@markdoc/markdoc';
 import type { ComponentDef } from './types';
-import { IdRegistry, slugify, textOf } from './util';
+import { diagramKind, IdRegistry, slugify, textOf } from './util';
 import { formatDateParts, ui, type Lang } from './i18n';
 
 const { Tag } = Markdoc;
@@ -59,13 +59,15 @@ export function buildNodes(): Config['nodes'] {
         const children = node.transformChildren(config);
         const text = textOf(children).replace(/\s+/g, ' ').trim();
         const level = Number(node.attributes.level);
-        const id = attrs.id ? ctx.ids.claim(String(attrs.id)) : ctx.ids.claim(slugify(text));
+        const id = attrs.id ? ctx.ids.claimOwn(String(attrs.id)) : ctx.ids.claim(slugify(text));
         attrs.id = id;
         ctx.headings.push({ level, id, text, line: lineOf(node) });
         return new Tag(`h${level}`, withLine(attrs, node, ctx), children);
       },
     },
-    paragraph: simple(n.paragraph, 'p'),
+    // Ein Absatz, der nur aus einem Bild besteht, ist eine Abbildung:
+    // `![Alt](bild.png "Beschriftung") {% #kennung width="60%" %}`.
+    paragraph: simple({ ...n.paragraph, attributes: { ...n.paragraph.attributes, width: { type: String } } }, 'p'),
     blockquote: {
       ...n.blockquote,
       transform(node, config) {
@@ -79,7 +81,7 @@ export function buildNodes(): Config['nodes'] {
     },
     hr: simple(n.hr, 'hr'),
     item: simple(n.item, 'li'),
-    table: simple(n.table, 'table'),
+    table: simple({ ...n.table, attributes: { ...n.table.attributes, caption: { type: String } } }, 'table'),
     list: {
       ...n.list,
       transform(node, config) {
@@ -97,6 +99,8 @@ export function buildNodes(): Config['nodes'] {
         lines: { type: Boolean },
         render: { type: Boolean },
         alt: { type: String },
+        caption: { type: String },
+        width: { type: String },
       },
       transform(node, config) {
         const ctx = ctxOf(config);
@@ -113,8 +117,11 @@ export function buildNodes(): Config['nodes'] {
               language,
               title: attrs.title ?? attrs.filename,
               lines: attrs.lines ?? false,
-              render: attrs.render ?? false,
+              render: attrs.render ?? !!diagramKind(language),
               alt: attrs.alt,
+              caption: attrs.caption,
+              width: attrs.width,
+              id: attrs.id,
             },
             node,
             ctx,
@@ -172,8 +179,25 @@ function attrSchema(def: ComponentDef['attributes']): Record<string, SchemaAttri
   return out;
 }
 
+/**
+ * `{% table #kennung caption="…" %}` um eine Tabelle: Beschriftung und Kennung
+ * gehören zur Tabelle, denn hinter Markdown-Tabellen sind keine Angaben möglich.
+ */
+const tableTag: Schema = {
+  ...Markdoc.tags.table,
+  attributes: { ...Markdoc.tags.table?.attributes, caption: { type: String } },
+  transform(node, config) {
+    const { id, caption } = node.transformAttributes(config);
+    const children = node.transformChildren(config);
+    const table = children.find((c) => Tag.isTag(c) && c.name === 'table') as InstanceType<typeof Tag> | undefined;
+    if (table && id) table.attributes.id = id;
+    if (table && caption) table.attributes.caption = caption;
+    return children;
+  },
+};
+
 export function buildTags(components: ComponentDef[]): Record<string, Schema> {
-  const tags: Record<string, Schema> = {};
+  const tags: Record<string, Schema> = { table: tableTag };
   for (const c of components) {
     if (!/^[a-zA-Z][\w-]*$/.test(c.name)) continue;
     const schema: Schema = {

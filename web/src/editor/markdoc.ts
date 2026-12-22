@@ -20,8 +20,9 @@ import { tags } from '@lezer/highlight';
 import type { BlockContext, InlineContext, Line, MarkdownConfig } from '@lezer/markdown';
 import type { LucideIcon } from 'lucide-react';
 import { t } from '../lib/i18n';
-import type { ComponentDef, Heading } from '../lib/types';
+import type { ComponentAttribute, ComponentDef } from '../lib/types';
 import { elementIcon, iconMarkup, tagIcon } from './elementIcons';
+import { referenceTargets, relativePath, type PageTargets } from './references';
 
 // ---------------------------------------------------------------------------
 // Grammatik
@@ -119,7 +120,7 @@ const markdocExtension: MarkdownConfig = {
 export interface MarkdocContext {
   components: () => ComponentDef[];
   variables: () => string[];
-  pages: () => { path: string; title: string; headings: Heading[] }[];
+  pages: () => PageTargets[];
   files: () => string[];
   currentPath: () => string;
 }
@@ -211,12 +212,44 @@ function fullSnippet(c: ComponentDef): string {
   return c.selfClosing ? `{% ${c.name}${attrs} /%}` : `{% ${c.name}${attrs} %}\n\${}\n{% /${c.name} %}`;
 }
 
-function relativePath(from: string, to: string): string {
-  const a = from.split('/').slice(0, -1);
-  const b = to.split('/');
-  let i = 0;
-  while (i < a.length && i < b.length - 1 && a[i] === b[i]) i++;
-  return [...Array(a.length - i).fill('..'), ...b.slice(i)].join('/');
+const DIAGRAM_LANGUAGES = ['mermaid', 'plantuml'];
+
+/** Angaben hinter einem Code-Block, einem Bild oder in `{% table %}`. */
+function builtinAttributes(before: string, tagName: string | undefined): Record<string, ComponentAttribute> | null {
+  const caption: ComponentAttribute = { type: 'String', description: t('Beschriftung mit Nummer') };
+  const width: ComponentAttribute = { type: 'String', description: t('Breite, z. B. 60%') };
+  const alt: ComponentAttribute = { type: 'String', description: t('Alternativtext, verlangt von PDF/UA') };
+  const fence = /^\s*(?:```+|~~~+)\s*([\w-]*)/.exec(before);
+  if (fence) {
+    if ([...DIAGRAM_LANGUAGES, 'puml'].includes(fence[1].toLowerCase())) {
+      return { caption, alt, width, render: { type: 'Boolean', description: t('false zeigt den Quelltext statt des Diagramms') } };
+    }
+    if (fence[1] === 'math') return { alt };
+    return {
+      title: { type: 'String', description: t('Titel über dem Code') },
+      lines: { type: 'Boolean', description: t('Zeilennummern') },
+    };
+  }
+  if (/!\[[^\]]*\]\([^)]*\)\s*$/.test(before)) return { width };
+  return tagName === 'table' ? { caption } : null;
+}
+
+function attributeOptions(attributes: Record<string, ComponentAttribute>, inside: string): Completion[] {
+  const used = new Set([...inside.matchAll(/([\w-]+)=/g)].map((m) => m[1]));
+  return Object.entries(attributes)
+    .filter(([k]) => !used.has(k))
+    .map(([k, a]) => {
+      const isBool = a.type === 'Boolean';
+      const isNum = a.type === 'Number';
+      const tpl = isBool ? `${k}=\${true}` : isNum ? `${k}=\${${a.default ?? 1}}` : `${k}="\${}"`;
+      const type = a.type ?? 'String';
+      return snippetCompletion(tpl, {
+        label: k,
+        type: 'property',
+        detail: a.required ? t('{type} · Pflicht', { type }) : type,
+        info: a.description ?? undefined,
+      });
+    });
 }
 
 function markdocCompletions(ctx: MarkdocContext) {
@@ -237,6 +270,16 @@ function markdocCompletions(ctx: MarkdocContext) {
           options: ctx.variables().map((v) => ({ label: v, type: 'variable', detail: t('Variable') })),
           validFor: /^[\w.]*$/,
         };
+      }
+      const tagName = /^\s*([\w-]+)/.exec(inside)?.[1];
+      const builtin = builtinAttributes(before.slice(0, open), tagName);
+      if (builtin) {
+        const attrM = /(?:^|\s)([\w-]*)$/.exec(inside);
+        const isName = tagName === 'table' && /^\s*[\w-]*$/.test(inside);
+        if (attrM && !isName) {
+          return { from: cx.pos - attrM[1].length, options: attributeOptions(builtin, inside), validFor: /^[\w-]*$/ };
+        }
+        if (!isName) return null;
       }
       // Tagname
       const nameM = /^\s*(\/?)([\w-]*)$/.exec(inside);
@@ -267,7 +310,6 @@ function markdocCompletions(ctx: MarkdocContext) {
         ];
         return { from: cx.pos - nameM[2].length, options, validFor: /^[\w-]*$/ };
       }
-      const tagName = /^\s*([\w-]+)/.exec(inside)?.[1];
       const comp = ctx.components().find((c) => c.name === tagName);
       if (comp) {
         // Wert eines Attributs
@@ -284,25 +326,17 @@ function markdocCompletions(ctx: MarkdocContext) {
         // Attributname
         const attrM = /\s([\w-]*)$/.exec(inside);
         if (attrM) {
-          const used = new Set([...inside.matchAll(/([\w-]+)=/g)].map((m) => m[1]));
-          const options = Object.entries(comp.attributes ?? {})
-            .filter(([k]) => !used.has(k))
-            .map(([k, a]) => {
-              const isBool = a.type === 'Boolean';
-              const isNum = a.type === 'Number';
-              const tpl = isBool ? `${k}=\${true}` : isNum ? `${k}=\${${a.default ?? 1}}` : `${k}="\${}"`;
-              const type = a.type ?? 'String';
-              return snippetCompletion(tpl, {
-                label: k,
-                type: 'property',
-                detail: a.required ? t('{type} · Pflicht', { type }) : type,
-                info: a.description ?? undefined,
-              });
-            });
-          return { from: cx.pos - attrM[1].length, options, validFor: /^[\w-]*$/ };
+          return { from: cx.pos - attrM[1].length, options: attributeOptions(comp.attributes ?? {}, inside), validFor: /^[\w-]*$/ };
         }
       }
       return null;
+    }
+
+    // Diagrammsprache hinter ```
+    const fenceM = /^\s*(?:```+|~~~+)([a-z]+)$/.exec(before);
+    if (fenceM) {
+      const options = DIAGRAM_LANGUAGES.map((label) => ({ label, type: 'keyword', detail: t('Diagramm') }));
+      return { from: cx.pos - fenceM[1].length, options, validFor: /^[a-z]*$/ };
     }
 
     // Links: ](…  bzw. Bilder ![…](…
@@ -321,17 +355,12 @@ function markdocCompletions(ctx: MarkdocContext) {
 }
 
 function linkOptions(ctx: MarkdocContext): Completion[] {
-  const cur = ctx.currentPath();
-  const out: Completion[] = [];
-  for (const p of ctx.pages()) {
-    const rel = p.path === cur ? '' : relativePath(cur, p.path);
-    if (rel) out.push({ label: rel, detail: p.title, type: 'text', boost: 1 });
-    for (const h of p.headings) {
-      if (h.level < 2) continue;
-      out.push({ label: `${rel}#${h.id}`, detail: `${p.title} › ${h.text}`, type: 'text' });
-    }
-  }
-  return out;
+  return referenceTargets(ctx.pages(), ctx.currentPath()).map((r) => ({
+    label: r.href,
+    detail: r.kind === 'section' ? `${r.detail} › ${r.label}` : r.detail ? `${r.label} · ${r.detail}` : r.label,
+    type: 'text',
+    boost: r.kind === 'page' ? 1 : 0,
+  }));
 }
 
 function assetOptions(ctx: MarkdocContext, absolute: boolean): Completion[] {

@@ -438,7 +438,7 @@ export function languageFor(path: string): Extension[] {
     return markdocLanguage({
       components: () => get().components,
       variables: () => [...Object.keys(get().manifest?.variables ?? {}), 'document.title', 'document.version', 'document.authors', 'page.title'],
-      pages: () => (get().result?.outline ?? []).map((o) => ({ path: o.path, title: o.title, headings: o.headings })),
+      pages: () => (get().result?.outline ?? []).map((o) => ({ path: o.path, title: o.title, headings: o.headings, figures: o.figures })),
       files: () => allFiles(),
       currentPath: () => path,
     });

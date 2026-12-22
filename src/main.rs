@@ -14,6 +14,7 @@ mod assets;
 mod components;
 #[cfg(any(windows, target_os = "macos"))]
 mod desktop;
+mod diagrams;
 mod elements;
 mod engine;
 mod fonts;

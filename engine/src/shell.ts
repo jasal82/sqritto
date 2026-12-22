@@ -231,7 +231,7 @@ function tocList(items: Heading[], cls: string): string {
   return `<ul class="${cls}" role="list">${items
     .map(
       (h) =>
-        `<li class="ts-toc__item ts-toc__item--l${h.level}"><a class="ts-toc__link" href="#${escapeHtml(h.id)}" data-toc-id="${escapeHtml(h.id)}">${escapeHtml(h.text)}</a></li>`,
+        `<li class="ts-toc__item ts-toc__item--l${h.level}"><a class="ts-toc__link" href="#${escapeHtml(h.id)}" data-toc-id="${escapeHtml(h.id)}">${h.number ? `<span class="ts-toc__no">${h.number}</span> ` : ''}${escapeHtml(h.text)}</a></li>`,
     )
     .join('')}</ul>`;
 }

@@ -204,6 +204,9 @@ impl Document {
             };
             let main = format!("{header}{first}{mark} <{START}>\n\n{rest}\n{mark} <{END}>\n");
             world.set_virtual(GENERATED_MAIN, main);
+            for (path, content) in &output.files {
+                world.set_virtual(path, content.clone());
+            }
             let ctx = MapCtx {
                 line_map: &output.line_map,
                 header_lines: header.matches('\n').count() + 2,

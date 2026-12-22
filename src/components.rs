@@ -31,6 +31,8 @@ pub struct ComponentDef {
     /// Beispiel (Markdoc) für die Vorschau in der Element-Ansicht.
     pub example: Option<String>,
     pub collect: Option<String>,
+    /// `figure` oder `table`: Das Element trägt eine Nummer.
+    pub numbered: Option<String>,
     /// HTML-Vorlage (aus `template.html`).
     pub html: String,
     /// Englische Texte: `"en": { title, description, category, snippet, example,

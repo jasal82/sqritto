@@ -1238,6 +1238,7 @@ function markZoomable() {
     img.dataset.tsZoom = '1';
     img.classList.add('ts-zoomable');
   }
+  for (const canvas of $$('.ts-diagram__canvas')) canvas.classList.add('ts-zoomable');
 }
 
 function initLightbox() {
@@ -1250,27 +1251,39 @@ function initLightbox() {
     doc.body.classList.remove('ts-lock');
     lastFocus?.focus?.({ preventScroll: true });
   };
-  const open = (img: HTMLImageElement) => {
+  const open = (target: HTMLElement) => {
     lastFocus = doc.activeElement as HTMLElement;
-    const caption = img.closest('figure')?.querySelector('figcaption')?.textContent || img.alt || '';
+    // Bild oder gezeichnetes Diagramm
+    const drawing = target.querySelector('svg');
+    const img = target as HTMLImageElement;
+    const alt = (drawing ? drawing.getAttribute('aria-label') : img.alt) || '';
+    const src = drawing ? '' : img.currentSrc || img.src;
+    const caption = target.closest('figure')?.querySelector('figcaption')?.textContent || alt;
     box = doc.createElement('div');
     box.className = 'ts-lightbox';
     box.setAttribute('role', 'dialog');
     box.setAttribute('aria-modal', 'true');
     box.setAttribute('aria-label', caption || L.image);
-    box.innerHTML = `<button class="ts-btn ts-btn--icon ts-lightbox__close" type="button" aria-label="${L.close}">${icon('close', 18)}</button><img class="ts-lightbox__img" alt="${escapeHtml(img.alt || '')}" src="${escapeHtml(img.currentSrc || img.src)}">${
+    box.innerHTML = `<button class="ts-btn ts-btn--icon ts-lightbox__close" type="button" aria-label="${L.close}">${icon('close', 18)}</button>${drawing ? '' : `<img class="ts-lightbox__img" alt="${escapeHtml(alt)}" src="${escapeHtml(src)}">`}${
       caption ? `<p class="ts-lightbox__caption">${escapeHtml(caption)}</p>` : ''
     }`;
+    if (drawing) {
+      const copy = drawing.cloneNode(true) as SVGElement;
+      copy.removeAttribute('style');
+      copy.classList.add('ts-lightbox__img');
+      $('.ts-lightbox__close', box)?.after(copy);
+    }
     // Vektorgrafiken auf die verfügbare Breite vergrößern
-    if (/\.svg(?:[?#]|$)/i.test(img.currentSrc || img.src)) $('.ts-lightbox__img', box)?.classList.add('is-vector');
+    if (/\.svg(?:[?#]|$)/i.test(src)) $('.ts-lightbox__img', box)?.classList.add('is-vector');
     box.addEventListener('click', close);
     doc.body.appendChild(box);
     doc.body.classList.add('ts-lock');
     $<HTMLButtonElement>('.ts-lightbox__close', box)?.focus({ preventScroll: true });
   };
   doc.addEventListener('click', (e) => {
-    const img = closestFrom<HTMLImageElement>(e.target, 'img.ts-zoomable');
-    if (img) open(img);
+    const target = closestFrom<HTMLElement>(e.target, '.ts-zoomable');
+    // Links in Diagrammen bleiben anklickbar.
+    if (target && !closestFrom(e.target, 'a')) open(target);
   });
   doc.addEventListener('keydown', (e) => {
     if (box && e.key === 'Escape') {

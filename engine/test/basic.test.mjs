@@ -1,25 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import vm from 'node:vm';
-
-const code = readFileSync(new URL('../dist/engine.js', import.meta.url), 'utf8');
-const ctx = { console };
-vm.createContext(ctx);
-vm.runInContext(code + ';globalThis.SqrittoEngine = SqrittoEngine;', ctx);
-const E = ctx.SqrittoEngine;
-
-const callout = {
-  name: 'callout',
-  attributes: { type: { type: 'String', default: 'note' }, title: { type: 'String' } },
-  html: '<div class="ts-callout ts-callout--{{type}}">{{#title}}<p class="ts-callout__title">{{title}}</p>{{/title}}{{{children}}}</div>',
-};
-
-function build(pages, extra = {}) {
-  return JSON.parse(E.buildJson(JSON.stringify({ pages, components: [callout], targets: { typst: true, html: true }, ...extra })));
-}
-
-const has = (hay, needle) => assert.ok(hay.includes(needle), `erwartet:\n${needle}\n\nin:\n${hay}`);
+import { E, build, callout, ctx, has } from './engine.mjs';
 
 test('überschriften, absätze, escaping', () => {
   const out = build([{ path: 'content/index.mdoc', source: '# Hallo *Welt*\n\nPreis: 5 $ #tag @ref <x> [a] a_b // c\n\n- eins\n- zwei\n' }]);

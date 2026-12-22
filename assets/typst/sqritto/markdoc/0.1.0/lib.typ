@@ -116,12 +116,38 @@
 
 #let ts-inline-image(src, alt: none) = box(baseline: 0.15em, image(src, alt: alt, height: 1.1em))
 
+/// Abbildung mit Nummer. Ohne Beschriftungstext (`caption: []`) steht dort nur
+/// die Nummer, z. B. „Abbildung 3“. Verweise (`ts-ref`) brauchen `figure(…)`.
+#let ts-numbered(body, caption: none, kind: auto) = figure(
+  body,
+  kind: kind,
+  caption: if caption == [] { figure.caption(separator: [], []) } else { caption },
+)
+
 #let ts-figure(src, alt: none, caption: none, width: auto) = {
   let img = image(src, alt: alt, width: width)
   if caption != none {
-    figure(img, caption: caption)
+    ts-numbered(img, caption: caption)
   } else {
     block(width: 100%, align(center, img))
+  }
+}
+
+/// Diagramm (Mermaid, PlantUML). `size` ist die natürliche Größe in CSS-Pixeln;
+/// zu große Diagramme werden auf den Satzspiegel verkleinert.
+#let ts-diagram(src, size: (0, 0), alt: none, caption: none, width: auto) = {
+  let (w, h) = size
+  let img = layout(area => {
+    let natural = if width == auto { w * 0.75pt } else if type(width) == ratio { area.width * width } else { width.to-absolute() }
+    // Platz für die Beschriftung lassen
+    let room = area.height - if caption != none { 4em.to-absolute() } else { 0pt }
+    let fitted = calc.min(natural, area.width, room * w / h)
+    align(center, image(src, alt: alt, width: fitted))
+  })
+  if caption != none {
+    ts-numbered(img, kind: image, caption: caption)
+  } else {
+    block(width: 100%, breakable: false, img)
   }
 }
 
@@ -193,6 +219,22 @@
   ))
 }
 
+/// Tabelle mit Beschriftung und Nummer.
+#let ts-table-figure(caption: none, body) = ts-numbered(body, caption: caption, kind: table)
+
+/// Querverweis: „Abbildung 3.2“, „Tabelle 1“, „Abschnitt 2.1“. Hat das Ziel
+/// keine Nummer, erscheint `body` (z. B. der Titel des Abschnitts).
+#let ts-ref(target, body) = context {
+  let t = ts-theme.get()
+  let found = query(target)
+  let numbered = found.len() > 0 and found.first().func() in (heading, figure) and found.first().numbering != none
+  if numbered {
+    text(fill: t.accent, ref(target))
+  } else {
+    link(target, body)
+  }
+}
+
 /// Ohne eigenen Alternativtext dient die Formel in Typst-Schreibweise (wie in HTML).
 #let ts-math(code, alt: none) = math.equation(
   block: true,
@@ -224,6 +266,14 @@
   show heading: set text(font: t.heading-font, fill: t.ink)
   show heading: set block(above: 1.6em, below: 0.8em)
   show figure.caption: set text(size: 0.88em, fill: t.muted)
+  // Tabellen: Beschriftung darüber und auf derselben Seite wie der Anfang der
+  // Tabelle, Umbruch über Seiten möglich.
+  show figure.where(kind: table): set figure.caption(position: top)
+  show figure.where(kind: table): set block(breakable: true)
+  show figure.where(kind: table): it => {
+    show figure.caption: block.with(sticky: true)
+    it
+  }
   set list(indent: 0.4em, body-indent: 0.6em, marker: ([•], [‣], [–]))
   set enum(indent: 0.4em, body-indent: 0.6em)
   show quote.where(block: true): it => block(

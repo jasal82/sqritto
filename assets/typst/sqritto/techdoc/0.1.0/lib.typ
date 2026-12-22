@@ -272,9 +272,13 @@
   show heading: set text(font: ("Inter",), fill: td-ink)
   show heading.where(level: 1): it => {
     if cfg.chapter-pagebreak { pagebreak(weak: true) }
-    counter(figure.where(kind: image)).update(0)
-    counter(figure.where(kind: table)).update(0)
-    counter(figure.where(kind: raw)).update(0)
+    // Je Kapitel neu zählen („3.1“). Ohne Kapitelnummer läuft die Zählung
+    // weiter, damit jede Nummer nur einmal vorkommt.
+    if it.numbering != none {
+      counter(figure.where(kind: image)).update(0)
+      counter(figure.where(kind: table)).update(0)
+      counter(figure.where(kind: raw)).update(0)
+    }
     block(width: 100%, above: 0pt, below: 10mm, breakable: false, {
       set par(justify: false, leading: 0.3em, spacing: 0pt)
       v(4mm)

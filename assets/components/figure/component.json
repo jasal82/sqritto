@@ -1,10 +1,11 @@
 {
   "name": "figure",
   "title": "Abbildung",
-  "description": "Bild mit Beschriftung, Breite und automatischer Nummerierung im PDF.",
+  "description": "Bild mit Beschriftung, Breite und Nummer. Mit einer Kennung wie `#architektur` kannst du darauf verweisen: `[](#architektur)`.",
   "category": "Medien",
   "selfClosing": true,
   "typst": "ts-figure-block",
+  "numbered": "figure",
   "attributes": {
     "src": { "type": "String", "required": true, "asset": true, "description": "Pfad zum Bild, z. B. /assets/diagramm.svg" },
     "caption": { "type": "String", "description": "Bildunterschrift" },
@@ -14,7 +15,7 @@
   "snippet": "{% figure src=\"${/assets/bild.png}\" caption=\"${Beschriftung}\" width=\"80%\" /%}",
   "en": {
     "title": "Figure",
-    "description": "Image with caption, width and automatic numbering in the PDF.",
+    "description": "Image with caption, width and number. With an ID such as `#architecture` you can refer to it: `[](#architecture)`.",
     "category": "Media",
     "snippet": "{% figure src=\"${/assets/image.png}\" caption=\"${Caption}\" width=\"80%\" /%}",
     "attributes": {

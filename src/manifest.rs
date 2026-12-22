@@ -156,6 +156,8 @@ pub struct HtmlConfig {
     pub filename: Option<String>,
     /// Startseite mit Titelbereich und Kapitelübersicht.
     pub landing: bool,
+    /// Abschnittsnummern anzeigen, wenn das PDF-Layout Überschriften nummeriert.
+    pub numbering: bool,
 }
 
 impl Default for HtmlConfig {
@@ -169,6 +171,7 @@ impl Default for HtmlConfig {
             include_pdf: true,
             filename: None,
             landing: true,
+            numbering: true,
         }
     }
 }

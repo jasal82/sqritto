@@ -12,6 +12,7 @@ export class LinkResolver {
   private pagesByPath = new Map<string, string>();
   private labels = new Set<string>();
   private anchors = new Set<string>();
+  private refs = new Map<string, { label: string; text: string; fallback: string }>();
 
   constructor(pages: { path: string; slug: string }[]) {
     for (const p of pages) this.pagesByPath.set(normalizePath(p.path), p.slug);
@@ -44,6 +45,18 @@ export class LinkResolver {
 
   hasAnchor(label: string): boolean {
     return this.labels.has(label) || this.anchors.has(label);
+  }
+
+  /**
+   * Bezeichnung eines Ziels für Querverweise, z. B. „Abbildung 3.2“.
+   * `fallback` gilt, wenn das Ziel im PDF keine Nummer trägt.
+   */
+  addRef(label: string, text: string, fallback: string, target = label) {
+    this.refs.set(label, { label: target, text, fallback });
+  }
+
+  refFor(label: string): { label: string; text: string; fallback: string } | undefined {
+    return this.refs.get(label);
   }
 
   resolve(fromPage: string, href: string): LinkTarget {

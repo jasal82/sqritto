@@ -663,6 +663,7 @@ function OutlineSection() {
                 onClick={() => void reveal(page.path, h.line ?? 1)}
                 title={`${page.path}:${h.line}`}
               >
+                {h.number && <span className="sb-heading__no">{h.number}</span>}
                 {h.text}
               </button>
             ))}

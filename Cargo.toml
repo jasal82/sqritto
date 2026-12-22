@@ -2,7 +2,7 @@
 name = "sqritto"
 version = "0.9.1"
 edition = "2024"
-rust-version = "1.92"
+rust-version = "1.95"
 description = "Docs-as-Code Dokumentenwerkstatt: Markdoc und Typst zu PDF und HTML5"
 license = "Apache-2.0 AND MIT-0"
 default-run = "sqritto"
@@ -40,6 +40,13 @@ futures-util = "0.3"
 
 # JavaScript-Engine für Markdoc
 rquickjs = { version = "0.14", features = ["loader"] }
+
+# Diagramme (Mermaid und PlantUML). PlantUML ist auf die genaue Version
+# festgelegt, weil src/diagrams.rs zwei Fehler darin umgeht.
+merman = { version = "0.13.1", default-features = false, features = ["all-diagrams", "svg", "layout-shoal", "native-compact", "parity-svg"] }
+plantuml-core = "=0.6.1"
+roxmltree = "0.21"
+ttf-parser = "0.25"
 
 # Git
 git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
@@ -111,3 +118,33 @@ opt-level = 3
 lto = "thin"
 codegen-units = 4
 strip = true
+
+# Die Diagramm-Bibliotheken auf Größe statt Tempo optimieren: Mit Stufe 3 wäre das
+# Programm deutlich größer, ohne dass Diagramme spürbar schneller entstünden.
+[profile.release.package]
+graphviz-pure = { opt-level = "s" }
+graphviz-pure-core = { opt-level = "s" }
+graphviz-pure-geom = { opt-level = "s" }
+graphviz-pure-layout = { opt-level = "s" }
+graphviz-pure-parser = { opt-level = "s" }
+graphviz-pure-render = { opt-level = "s" }
+merman = { opt-level = "s" }
+merman-core = { opt-level = "s" }
+merman-core-flow = { opt-level = "s" }
+merman-core-graph = { opt-level = "s" }
+merman-core-preprocess = { opt-level = "s" }
+merman-core-sequence = { opt-level = "s" }
+merman-core-structured = { opt-level = "s" }
+merman-layout-shoal = { opt-level = "s" }
+merman-markup = { opt-level = "s" }
+merman-model = { opt-level = "s" }
+merman-render = { opt-level = "s" }
+merman-render-charts = { opt-level = "s" }
+merman-render-core = { opt-level = "s" }
+merman-render-flow = { opt-level = "s" }
+merman-render-graph = { opt-level = "s" }
+merman-render-sequence = { opt-level = "s" }
+merman-render-structured = { opt-level = "s" }
+merman-theme-contract = { opt-level = "s" }
+merman-unicode-linebreak = { opt-level = "s" }
+plantuml-core = { opt-level = "s" }

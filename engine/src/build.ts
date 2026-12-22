@@ -5,6 +5,7 @@ import type {
   BuildOutput,
   ComponentDef,
   Diagnostic,
+  FigureInfo,
   LineMapEntry,
   NavSection,
   OutlineItem,
@@ -13,6 +14,8 @@ import type {
 } from './types';
 import { buildNodes, buildTags, functions, placeInlineTags, type PageContext } from './schema';
 import { LinkResolver } from './links';
+import { drawDiagrams } from './diagrams';
+import { numberPages, resolveRefs, type RefPage } from './refs';
 import { renderTopLevel, tsStr, type TypstCtx } from './typst';
 import { renderHtml, setEmitLines, type HostApi, type HtmlCtx } from './html';
 import { renderShell, type ShellPage } from './shell';
@@ -28,6 +31,7 @@ interface ParsedPage {
   frontmatter: Record<string, unknown>;
   ctx: PageContext;
   tree: RenderableTreeNode;
+  figures: FigureInfo[];
   title: string;
   description?: string;
   /** Wörter im Fließtext (für die Lesezeit). */
@@ -147,6 +151,7 @@ export function buildDocument(input: BuildInput): BuildOutput {
       }
     }
     const ctx: PageContext = { ids: new IdRegistry(), preview, headings: [], lang };
+    for (const n of ast.walk()) if (typeof n.attributes.id === 'string') ctx.ids.reserve(n.attributes.id);
     const variables = {
       ...(input.variables ?? {}),
       page: { path: p.path, slug: p.slug, ...frontmatter },
@@ -188,9 +193,7 @@ export function buildDocument(input: BuildInput): BuildOutput {
     const body = bodyOf(tree);
     const plain = collapseWs(textOf(body));
     const words = plain ? plain.split(' ').filter((w) => /[\p{L}\p{N}]/u.test(w)).length : 0;
-    const lead = description ?? firstParagraph(body);
-    const excerpt = lead ? truncate(lead, 170) : undefined;
-    parsed.push({ ...p, ast, frontmatter, ctx, tree, title, description, words, excerpt });
+    parsed.push({ ...p, ast, frontmatter, ctx, tree, figures: [], title, description, words });
 
     links.addLabel(links.pageLabel(p.slug));
     for (const h of ctx.headings) links.addLabel(links.label(p.slug, h.id));
@@ -224,17 +227,43 @@ export function buildDocument(input: BuildInput): BuildOutput {
         assets.add(file);
         if (missing(file)) ctx.warn(ui(`Verweisziel „${href}“ wurde nicht gefunden.`, `Link target “${href}” was not found.`));
       },
-      checkAlt(alt: unknown, src: string) {
+      checkAlt(alt: unknown, src?: string) {
         if (!input.requireAlt || String(alt ?? '').trim()) return;
-        const message = ui(
-          `Bild „${src}“ hat keinen Alternativtext. PDF/UA verlangt ihn.`,
-          `Image “${src}” has no alternative text, which PDF/UA requires.`,
-        );
+        const message = src
+          ? ui(
+              `Bild „${src}“ hat keinen Alternativtext. PDF/UA verlangt ihn.`,
+              `Image “${src}” has no alternative text, which PDF/UA requires.`,
+            )
+          : ui(
+              'Das Diagramm hat weder Beschriftung noch Alternativtext. PDF/UA verlangt eines davon, z. B. {% alt="…" %}.',
+              'The diagram has neither a caption nor alternative text. PDF/UA requires one of them, e.g. {% alt="…" %}.',
+            );
         report({ path, line: ctx.line, level: input.requireAlt, message, source: 'engine' });
       },
     };
     return ctx;
   };
+
+  // Nummern vergeben, dann Verweise auflösen (auch auf spätere Seiten).
+  const docLang = String(input.site?.lang ?? docVars.lang ?? 'de');
+  const refPages = parsed.map((p): RefPage & { path: string } => ({
+    path: p.path,
+    slug: p.slug,
+    title: p.title,
+    tree: p.tree,
+    headings: p.ctx.headings,
+    figures: p.figures,
+    warn: reporter(p.path).warn,
+    fail: (message, line) => report({ path: p.path, line, level: 'error', message, source: 'engine', fatal: true }),
+  }));
+  numberPages(refPages, components, links, input.numbering ?? {}, docLang);
+  for (const p of refPages) resolveRefs(p, links);
+  const files = drawDiagrams(refPages, host);
+  for (const p of parsed) {
+    const lead = p.description ?? firstParagraph(bodyOf(p.tree));
+    p.excerpt = lead ? truncate(lead, 170) : undefined;
+  }
+
   const out: BuildOutput = {
     pages: [],
     diagnostics,
@@ -267,6 +296,7 @@ export function buildDocument(input: BuildInput): BuildOutput {
       for (const b of blocks) append(b.code, page.path, b.line);
     }
     out.typst = code;
+    out.files = files;
     out.lineMap = lineMap;
   }
 
@@ -282,6 +312,7 @@ export function buildDocument(input: BuildInput): BuildOutput {
       description: page.description,
       frontmatter: page.frontmatter,
       headings: page.ctx.headings,
+      figures: page.figures,
       minutes: Math.max(1, Math.round(page.words / WORDS_PER_MINUTE)),
       excerpt: page.excerpt,
     };
@@ -332,7 +363,7 @@ export function buildDocument(input: BuildInput): BuildOutput {
       if (landing) {
         home = HOME_SLUG;
         shellPages.set(home, { slug: home, title: input.site.title, headings: [], html: '', path: '', synthetic: true });
-        out.pages.push({ path: '', slug: home, title: input.site.title, frontmatter: {}, headings: [], html: '' });
+        out.pages.push({ path: '', slug: home, title: input.site.title, frontmatter: {}, headings: [], figures: [], html: '' });
       }
       const shellCtx = { site: input.site, nav, pages: shellPages, order, sectionOf, home, lang };
       for (const p of out.pages) {

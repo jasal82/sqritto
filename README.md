@@ -80,9 +80,10 @@ enabled = true
 accent = "#2c5fd4"
 include_pdf = true                    # add the PDF to the ZIP (left out with a warning if it cannot be created)
 landing = true                        # landing page with chapter overview (index.html)
+numbering = true                      # section numbers as in the PDF
 ```
 
-With `standard = "ua-1"` (accessible PDF) every image needs alternative text: `![Description](image.png)` or `alt="…"` on elements. Images without it are listed under problems.
+With `standard = "ua-1"` (accessible PDF) every image and diagram needs alternative text: `![Description](image.png)` or `alt="…"` on elements and diagrams. Those without it are listed under problems.
 
 With `landing = true` (the default), `index.html` becomes a landing page with title, subtitle, description, version and date from `[document]` plus an overview of all chapters. The page `index.mdoc` then appears as the first chapter, named after its title.
 
@@ -106,15 +107,56 @@ Markdoc is Markdown with tags. Besides regular Markdown (headings, lists, tables
 | Architecture decision | `{% decision id="ADR-001" title="…" status="accepted" %}…{% /decision %}` |
 | API endpoint | `{% endpoint method="GET" path="/api/v1/customers" %}…{% /endpoint %}` |
 | Page break | `{% pagebreak /%}` |
+| Diagram | ```` ```mermaid ```` or ```` ```plantuml ```` with `{% #flow caption="…" %}`, see [Diagrams](#diagrams) |
+| Table with caption | `{% table #prices caption="…" %}` around a Markdown table `{% /table %}` |
 | Raw Typst | ```` ```typst {% render=true %} ```` – embedded in the PDF, rendered as SVG in HTML |
 
 Links between pages (`[Installation](installation.mdoc#requirements)`) work in both outputs; in the PDF they become internal links.
+
+### Cross-references
+
+A link without text becomes a reference to its target: `[](#architecture)` turns into “Figure 3.2”, `[](installation.mdoc#requirements)` into “Section 2.1” and `[](installation.mdoc)` into “Section 2”. Numbers are the same in the PDF and in HTML and follow the document order, so nothing has to be renumbered by hand. Links with their own text stay as they are.
+
+The target needs an ID; headings get one automatically from their text:
+
+| Target | Example |
+| --- | --- |
+| Image | `![Alt](plan.png "Caption") {% #plan width="60%" %}` |
+| Figure element | `{% figure #plan src="/assets/plan.svg" caption="…" /%}` |
+| Diagram | ```` ```mermaid {% #flow caption="…" %} ```` |
+| Table | `{% table #prices caption="…" %}` … `{% /table %}` |
+| Heading | `## Requirements` → `#requirements`, or its own ID with `## Requirements {% #req %}` |
+
+In the editor, the **@** button in the toolbar lists all targets, and completion offers them after `[](`. A reference to an unknown target is reported as a warning.
+
+- **Captions:** images, diagrams and tables with a caption or an ID are numbered. The layouts “techdoc” and “arc42” count per chapter (“Figure 3.2”), all others through the whole document (“Figure 5”). A custom layout counts per chapter if it imports one of those two.
+- **Section numbers:** HTML pages show the same section numbers as the PDF. `numbering = false` under `[html]` hides them, `numbering = false` in `[pdf.options]` turns them off everywhere. References to sections without a number show the title in quotes.
+- **Language:** the words (“Figure”, “Abbildung”, “Tableau” …) follow `lang` of the document.
+
+### Diagrams
+
+Code blocks in the languages `mermaid` and `plantuml` (or `puml`) are drawn as diagrams in both outputs. Everything happens inside Sqritto: no Java, Graphviz, browser or internet connection is needed.
+
+````markdown
+```mermaid {% #flow caption="Checking an order" %}
+flowchart LR
+  A[Order] --> B{In stock?}
+  B -- yes --> C[Ship]
+  B -- no --> D[Reorder]
+```
+````
+
+- `caption` and `#id` number the diagram as a figure, `alt` sets the text for screen readers (default: the caption; PDF/UA needs one of the two), `width` the width (`60%`, `8cm`). Diagrams that are too large are scaled down to the page; in HTML, a click enlarges them.
+- `render=false` shows the source code instead of the diagram.
+- Mistakes in a diagram are reported with file and line. `sqritto build` then stops with an error.
+- **Mermaid:** all common diagram types, drawn by [merman](https://github.com/Latias94/merman). Formulas (`$$…$$`) and icon fonts are not supported.
+- **PlantUML:** drawn by [plantuml-rs](https://github.com/bjornharrtell/plantuml-rs), including themes and the C4 library (`!include <C4/C4_Container>`). `@startuml` and `@enduml` may be left out. Including other files or URLs and `map` objects are not supported.
 
 ### Custom elements
 
 In the editor, use **Elements → Custom element** or **Customize** (which copies a built-in element into the document). An element is a folder `components/<name>/`:
 
-- `component.json` – name, description, attributes (`type`, `default`, `required`, `matches`, `asset`, `link`), `inline`, `selfClosing`, snippet, and an example (`example`) for the preview
+- `component.json` – name, description, attributes (`type`, `default`, `required`, `matches`, `asset`, `link`), `inline`, `selfClosing`, snippet, an example (`example`) for the preview, and `numbered` (`figure` or `table`) for elements that count as a figure or table: the HTML template then gets the number as `{{number}}`, and the Typst function has to return a `figure(…)` when `caption` is set
 - `template.html` – HTML template in Mustache syntax: `{{title}}`, `{{{children}}}`, `{{#open}}…{{/open}}`, `{{^title}}…{{/title}}`
 - `template.typ` – Typst function `ts-<name>(attribute: default, body)`; the theme is available via `#import "@sqritto/markdoc:0.1.0": ts-theme`
 - `style.css`, `script.js` – optional, for the HTML output
@@ -160,6 +202,7 @@ Sqritto is available in English and German. The interface follows the system lan
 │ ├─ Markdoc engine (TypeScript) in QuickJS            │
 │ │    Markdoc → Typst code + HTML pages + search index│
 │ ├─ Typst 0.15 as a library (PDF, SVG, PNG, IDE)      │
+│ ├─ merman and plantuml-core (diagrams → SVG)         │
 │ ├─ libgit2 (versions) + git CLI (sync)               │
 │ └─ embedded: templates, elements, Typst packages,    │
 │    fonts (Inter, JetBrains Mono), UI, site runtime   │
@@ -176,7 +219,7 @@ Sqritto is available in English and German. The interface follows the system lan
 
 ## Development
 
-Requirements: Rust ≥ 1.92, Node.js ≥ 20 and a C compiler (for QuickJS and libgit2).
+Requirements: Rust ≥ 1.95, Node.js ≥ 20 and a C compiler (for QuickJS and libgit2).
 
 ```bash
 npm install

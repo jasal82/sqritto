@@ -697,6 +697,12 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.sb-heading__no {
+  margin-right: 6px;
+  color: var(--fg-subtle);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
 .sb-heading:hover {
   background: var(--bg-hover);
   color: var(--fg);

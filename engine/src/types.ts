@@ -38,6 +38,12 @@ export interface ComponentDef {
   example?: string;
   category?: string;
   /**
+   * Das Element ist eine Abbildung bzw. Tabelle mit Nummer, sobald `caption`
+   * oder eine Kennung (`#id`) gesetzt ist. Die HTML-Vorlage erhält die
+   * Nummer als `{{number}}` („Abbildung 3.2:“), die Typst-Funktion muss `figure(…)` liefern.
+   */
+  numbered?: 'figure' | 'table';
+  /**
    * Kind-Elemente dieses Typs werden in Typst als einzelne Positionsargumente
    * übergeben (z. B. `cards` sammelt `card`).
    */
@@ -92,14 +98,38 @@ export interface BuildInput {
   /** Vorschau: `data-line`-Attribute für Scroll-Synchronisation ausgeben. */
   preview?: boolean;
   site?: SiteOptions;
+  /** Nummerierung in der HTML-Ausgabe, passend zur Layout-Vorlage des PDFs. */
+  numbering?: NumberingOptions;
   /** Bilder ohne Alternativtext melden (PDF/UA verlangt ihn). */
   requireAlt?: 'warning' | 'error';
+}
+
+export interface NumberingOptions {
+  /** Überschriften mit Nummer anzeigen („1.1“). */
+  headings?: boolean;
+  /**
+   * Abbildungen und Tabellen je Kapitel („3.2“) oder im ganzen Dokument („5“)
+   * zählen; unabhängig davon, ob die Kapitelnummern angezeigt werden.
+   */
+  figures?: 'chapter' | 'document';
 }
 
 export interface Heading {
   level: number;
   id: string;
   text: string;
+  line?: number;
+  /** Abschnittsnummer, z. B. `2.1`. */
+  number?: string;
+}
+
+/** Abbildung oder Tabelle mit Kennung (Ziel für Querverweise). */
+export interface FigureInfo {
+  kind: 'figure' | 'table';
+  id: string;
+  /** Bezeichnung mit Nummer, z. B. „Abbildung 3.2“. */
+  label: string;
+  caption: string;
   line?: number;
 }
 
@@ -119,6 +149,7 @@ export interface PageOutput {
   description?: string;
   frontmatter: Record<string, unknown>;
   headings: Heading[];
+  figures: FigureInfo[];
   /** Inhalt als HTML-Fragment. */
   html?: string;
   /** Vollständiges HTML-Dokument mit Navigation, TOC und Suche. */
@@ -143,6 +174,8 @@ export interface Diagnostic {
    * PDFs auch selbst. Der Host zeigt die Meldung nur, wenn das ausbleibt.
    */
   fallback?: boolean;
+  /** Typst bemerkt den Fehler nicht; das PDF darf trotzdem nicht entstehen. */
+  fatal?: boolean;
 }
 
 /** Zuordnung generierter Typst-Zeilen zu Markdoc-Quellzeilen. */
@@ -155,6 +188,8 @@ export interface LineMapEntry {
 }
 
 export interface BuildOutput {
+  /** Virtuelle Dateien für den Typst-Code (Pfad → Inhalt), z. B. Diagramme. */
+  files?: Record<string, string>;
   typst?: string;
   lineMap?: LineMapEntry[];
   pages: PageOutput[];

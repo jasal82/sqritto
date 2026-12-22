@@ -333,6 +333,14 @@
 .menu__item--danger[data-highlighted] {
   background: var(--danger-soft);
 }
+.menu__hint {
+  max-width: 300px;
+  margin: 0;
+  padding: 6px 10px;
+  color: var(--fg-muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
 .menu__shortcut {
   margin-left: auto;
   padding-left: 16px;

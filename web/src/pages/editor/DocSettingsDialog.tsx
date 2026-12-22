@@ -108,6 +108,7 @@ export function DocSettingsDialog({ tab, onClose }: { tab: string | null; onClos
                 repo: m.html.repo || null,
                 include_pdf: m.html.include_pdf,
                 landing: m.html.landing !== false,
+                numbering: m.html.numbering !== false,
               },
             }
           : { typst: { entry: m.typst.entry } }),
@@ -348,6 +349,12 @@ export function DocSettingsDialog({ tab, onClose }: { tab: string | null; onClos
                 description={t('Titelbereich mit Lesedauer und Direktlinks zu allen Kapiteln; die Seite index wird dazu als Einleitung verwendet.')}
                 checked={m.html.landing !== false}
                 onChange={(landing) => setHtml({ landing })}
+              />
+              <SwitchRow
+                title={t('Abschnittsnummern anzeigen')}
+                description={t('Nummeriert Überschriften wie im PDF. Ist die Nummerierung dort ausgeschaltet, bleibt sie es auch hier.')}
+                checked={m.html.numbering !== false}
+                onChange={(numbering) => setHtml({ numbering })}
               />
             </div>
             <label className="field">

@@ -80,6 +80,9 @@ export default {
   'PDF beilegen': 'Include PDF',
   'Das PDF liegt im Paket und ist über die Kopfzeile erreichbar.': 'The PDF is included in the package and linked from the header.',
   'Startseite mit Kapitelübersicht': 'Home page with chapter overview',
+  'Abschnittsnummern anzeigen': 'Show section numbers',
+  'Nummeriert Überschriften wie im PDF. Ist die Nummerierung dort ausgeschaltet, bleibt sie es auch hier.':
+    'Numbers headings as in the PDF. If numbering is turned off there, it stays off here too.',
   'Titelbereich mit Lesedauer und Direktlinks zu allen Kapiteln; die Seite index wird dazu als Einleitung verwendet.':
     'Title area with reading time and direct links to all chapters; the index page serves as the introduction.',
   Standard: 'Default',

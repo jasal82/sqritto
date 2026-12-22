@@ -22,6 +22,7 @@ export function slugify(text: string): string {
 /** Vergibt eindeutige IDs innerhalb einer Seite. */
 export class IdRegistry {
   private used = new Map<string, number>();
+  private reserved = new Set<string>();
   claim(base: string): string {
     const n = this.used.get(base);
     if (n === undefined) {
@@ -35,9 +36,35 @@ export class IdRegistry {
     this.used.set(candidate, 1);
     return candidate;
   }
+  /** Merkt eine selbst gesetzte Kennung vor: Automatische IDs weichen ihr aus. */
   reserve(id: string) {
-    if (!this.used.has(id)) this.used.set(id, 1);
+    if (this.used.has(id)) return;
+    this.used.set(id, 1);
+    this.reserved.add(id);
   }
+  /** Vergibt eine selbst gesetzte Kennung. */
+  claimOwn(id: string): string {
+    return this.reserved.delete(id) ? id : this.claim(id);
+  }
+}
+
+/** Bild, das allein in einem Absatz steht: Es wird zur Abbildung. */
+export function loneImage(p: Tag): Tag | undefined {
+  const meaningful = p.children.filter((c) => !(typeof c === 'string' && !c.trim()));
+  const only = meaningful[0];
+  return meaningful.length === 1 && isTag(only) && only.name === 'img' ? only : undefined;
+}
+
+/** Überschrift mit der Klasse `.unnumbered` bzw. `.no-number`. */
+export function isUnnumbered(cls: unknown): boolean {
+  return /\b(unnumbered|no-number)\b/.test(String(cls ?? ''));
+}
+
+/** Diagrammsprache eines Code-Blocks, falls er als Diagramm gezeichnet wird. */
+export function diagramKind(language: unknown): 'mermaid' | 'plantuml' | undefined {
+  const l = String(language ?? '').toLowerCase();
+  if (l === 'mermaid') return 'mermaid';
+  return l === 'plantuml' || l === 'puml' ? 'plantuml' : undefined;
 }
 
 /** Reiner Text eines gerenderten Baums (für Überschriften und Suche). */
@@ -46,7 +73,12 @@ export function textOf(node: RenderableTreeNode | RenderableTreeNode[]): string 
   if (Array.isArray(node)) return node.map(textOf).join('');
   if (typeof node === 'string' || typeof node === 'number') return String(node);
   if (isTag(node)) {
-    if (node.name === 'ts:fence') return ` ${String(node.attributes.content ?? '')} `;
+    if (node.name === 'ts:fence') {
+      const a = node.attributes;
+      // Bei Diagrammen zählen Beschriftung und Alternativtext, nicht der Code.
+      const drawn = a.render && diagramKind(a.language);
+      return ` ${drawn ? [a.caption, a.alt].filter(Boolean).join(' ') : String(a.content ?? '')} `;
+    }
     const inner = node.children.map(textOf).join('');
     // Block-Elemente durch Leerzeichen trennen (Suche, Auszüge).
     return BLOCKISH.test(node.name) ? ` ${inner} ` : inner;

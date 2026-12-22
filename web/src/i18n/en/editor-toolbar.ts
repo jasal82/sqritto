@@ -16,6 +16,15 @@ export default {
   Variable: 'Variable',
   'let-Bindung': 'let binding',
 
+  // Querverweise, Diagramme
+  Querverweis: 'Cross-reference',
+  Abbildungen: 'Figures',
+  Tabellen: 'Tables',
+  Abschnitte: 'Sections',
+  'Diagramme und Tabellen': 'Diagrams and tables',
+  'Abbildungen und Tabellen erscheinen hier, sobald sie eine Kennung haben, z. B. `{% #plan %}`.':
+    'Figures and tables appear here as soon as they have an ID, e.g. `{% #plan %}`.',
+
   // Schaltflächen
   'Dokument formatiert': 'Document formatted',
   'Formatieren nicht möglich': 'Could not format',

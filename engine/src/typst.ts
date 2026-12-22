@@ -7,7 +7,9 @@
 
 import type { RenderableTreeNode, Tag } from '@markdoc/markdoc';
 import type { ComponentDef } from './types';
-import { collapseWs, isExternalUrl, isTag, resolveDocPath, textOf } from './util';
+import { collapseWs, isExternalUrl, isTag, isUnnumbered, loneImage, resolveDocPath, textOf } from './util';
+import { diagramOf } from './diagrams';
+import { meta } from './refs';
 import type { LinkResolver } from './links';
 import { ui } from './i18n';
 
@@ -22,7 +24,8 @@ export interface TypstCtx {
   /** Vermerkt eine verlinkte Datei (z. B. einen Anhang). */
   linkFile(path: string, href: string): void;
   /** Prüft den Alternativtext eines Bilds, falls die Ausgabe ihn verlangt. */
-  checkAlt(alt: unknown, src: string): void;
+  /** Meldet fehlenden Alternativtext, falls er verlangt wird; ohne `src` für Diagramme. */
+  checkAlt(alt: unknown, src?: string): void;
 }
 
 const TEXT_SPECIAL = /[\\#*_`$@<>[\]~/]/g;
@@ -159,7 +162,14 @@ function indent(s: string): string {
     .join('\n');
 }
 
+/** Setzt einen Block und hängt sein Label an, falls er eine Kennung hat. */
 function renderBlock(tag: Tag, ctx: TypstCtx): string {
+  const code = blockCode(tag, ctx);
+  const { label } = meta(tag);
+  return label ? `${code.trim() ? code : '#metadata(none)'} <${label}>` : code;
+}
+
+function blockCode(tag: Tag, ctx: TypstCtx): string {
   const name = tag.name;
   const m = /^h([1-6])$/.exec(name);
   if (m) return renderHeading(tag, Number(m[1]), ctx);
@@ -176,7 +186,7 @@ function renderBlock(tag: Tag, ctx: TypstCtx): string {
     case 'hr':
       return '#ts-hr()';
     case 'ts:fence':
-      return renderFence(tag);
+      return renderFence(tag, ctx);
     case 'figure':
     case 'article':
     case 'section':
@@ -192,7 +202,7 @@ function renderHeading(tag: Tag, level: number, ctx: TypstCtx): string {
   const id = String(tag.attributes.id ?? '');
   const label = id ? ` <${ctx.links.label(ctx.slug, id)}>` : '';
   const cls = String(tag.attributes.class ?? '');
-  if (/\b(unnumbered|no-number)\b/.test(cls)) {
+  if (isUnnumbered(cls)) {
     return `#heading(level: ${level}, numbering: none)[${text}]${label}`;
   }
   if (/\b(no-toc|unlisted)\b/.test(cls)) {
@@ -203,10 +213,8 @@ function renderHeading(tag: Tag, level: number, ctx: TypstCtx): string {
 
 function renderParagraph(tag: Tag, ctx: TypstCtx): string {
   // Ein Absatz, der nur aus einem Bild besteht, wird zur Abbildung.
-  const meaningful = tag.children.filter((c) => !(typeof c === 'string' && !c.trim()));
-  if (meaningful.length === 1 && isTag(meaningful[0]) && meaningful[0].name === 'img') {
-    return renderFigure(meaningful[0], ctx);
-  }
+  const img = loneImage(tag);
+  if (img) return renderFigure(tag, img, ctx);
   const text = tag.children.map((c) => renderInline(c, ctx)).join('').trim();
   return escLineStart(text);
 }
@@ -219,11 +227,16 @@ function imagePath(src: string, ctx: TypstCtx): string | null {
   return '/' + path;
 }
 
-function renderFigure(img: Tag, ctx: TypstCtx): string {
+/** Beschriftung einer Abbildung; ohne Text (`[]`) steht dort nur die Nummer. */
+function captionArg(tag: Tag, caption: string): string[] {
+  return caption || meta(tag).numbered ? [`caption: [${escText(caption)}]`] : [];
+}
+
+function renderFigure(p: Tag, img: Tag, ctx: TypstCtx): string {
   const src = String(img.attributes.src ?? '');
   const alt = String(img.attributes.alt ?? '');
   const title = img.attributes.title ? String(img.attributes.title) : '';
-  const width = img.attributes.width ? String(img.attributes.width) : '';
+  const width = String(p.attributes.width ?? img.attributes.width ?? '');
   const path = imagePath(src, ctx);
   if (!path) {
     ctx.warn(
@@ -235,8 +248,7 @@ function renderFigure(img: Tag, ctx: TypstCtx): string {
     return `#ts-missing-image(${tsStr(src)}, alt: ${tsStr(alt)})`;
   }
   ctx.checkAlt(alt, src);
-  const args = [`path(${tsStr(path)})`, `alt: ${tsStr(alt)}`];
-  if (title) args.push(`caption: [${escText(title)}]`);
+  const args = [`path(${tsStr(path)})`, `alt: ${tsStr(alt)}`, ...captionArg(p, title)];
   if (width) args.push(`width: ${typstLength(width)}`);
   return `#ts-figure(${args.join(', ')})`;
 }
@@ -325,10 +337,12 @@ function renderTable(tag: Tag, ctx: TypstCtx): string {
     `align: (${aligns.join(', ')}${aligns.length === 1 ? ',' : ''})`,
     `header: (${header.join(', ')}${header.length === 1 ? ',' : ''})`,
   ];
-  return `#ts-table(\n${indent(parts.join(',\n'))},\n${indent(body.join(',\n'))}${body.length ? ',' : ''}\n)`;
+  const table = `#ts-table(\n${indent(parts.join(',\n'))},\n${indent(body.join(',\n'))}${body.length ? ',' : ''}\n)`;
+  const caption = captionArg(tag, String(tag.attributes.caption ?? ''));
+  return caption.length ? `#ts-table-figure(${caption[0]})${blockContent(table)}` : table;
 }
 
-function renderFence(tag: Tag): string {
+function renderFence(tag: Tag, ctx: TypstCtx): string {
   const a = tag.attributes;
   const code = String(a.content ?? '');
   const lang = String(a.language ?? '');
@@ -340,10 +354,23 @@ function renderFence(tag: Tag): string {
 ${code}
 ]`;
   }
+  const diagram = diagramOf(tag);
+  if (diagram) {
+    const alt = String(a.alt || a.caption || '');
+    ctx.checkAlt(alt);
+    const args = [`path(${tsStr(diagram.file)})`, `size: (${diagram.width}, ${diagram.height})`];
+    if (alt) args.push(`alt: ${tsStr(alt)}`);
+    args.push(...captionArg(tag, String(a.caption ?? '')));
+    if (a.width) args.push(`width: ${typstLength(String(a.width))}`);
+    return `#ts-diagram(${args.join(', ')})`;
+  }
   const args = [`lang: ${lang ? tsStr(lang) : 'none'}`];
   if (a.title) args.push(`title: ${tsStr(String(a.title))}`);
   if (a.lines) args.push('lines: true');
-  return `#ts-code(${args.join(', ')}, ${tsStr(code)})`;
+  const block = `ts-code(${args.join(', ')}, ${tsStr(code)})`;
+  // Ein fehlerhaftes Diagramm behält seine Nummer, damit die übrigen nicht springen.
+  if (meta(tag).numbered) return `#ts-numbered(kind: image, ${captionArg(tag, String(a.caption ?? '')).join('')}, ${block})`;
+  return `#${block}`;
 }
 
 function componentArgs(tag: Tag, def: ComponentDef, ctx: TypstCtx): string[] {
@@ -375,6 +402,8 @@ function componentArgs(tag: Tag, def: ComponentDef, ctx: TypstCtx): string[] {
     }
     args.push(`${tsKey(key)}: ${tsValue(v)}`);
   }
+  // Nur mit Kennung, ohne Beschriftung: Die Abbildung zeigt trotzdem ihre Nummer.
+  if (meta(tag).numbered && !tag.attributes.caption) args.push('caption: []');
   return args;
 }
 
@@ -439,6 +468,8 @@ function renderInline(node: RenderableTreeNode, ctx: TypstCtx): string {
 }
 
 function renderLink(tag: Tag, inner: string, ctx: TypstCtx): string {
+  const { ref } = meta(tag);
+  if (ref) return ctx.links.hasLabel(ref.label) ? `#ts-ref(<${ref.label}>)[${escText(ref.fallback)}];` : escText(ref.fallback);
   const href = String(tag.attributes.href ?? '');
   const text = inner || escText(href);
   const target = ctx.links.resolve(ctx.pagePath, href);

@@ -3,7 +3,7 @@
 //! bereit: Syntaxhervorhebung und Typst-Rendering von Formeln als SVG.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, OnceLock};
@@ -40,6 +40,8 @@ pub struct EngineDiagnostic {
     pub source: String,
     /// Typst meldet den Fehler beim Erzeugen des PDFs auch selbst.
     pub fallback: bool,
+    /// Typst bemerkt den Fehler nicht; das PDF darf trotzdem nicht entstehen.
+    pub fatal: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -48,6 +50,20 @@ pub struct Heading {
     pub level: u8,
     pub id: String,
     pub text: String,
+    pub line: Option<usize>,
+    /// Abschnittsnummer, z. B. `2.1`.
+    pub number: Option<String>,
+}
+
+/// Abbildung oder Tabelle mit Kennung (Ziel für Querverweise).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Figure {
+    pub kind: String,
+    pub id: String,
+    /// Bezeichnung mit Nummer, z. B. „Abbildung 3.2“.
+    pub label: String,
+    pub caption: String,
     pub line: Option<usize>,
 }
 
@@ -59,6 +75,7 @@ pub struct PageOut {
     pub title: String,
     pub description: Option<String>,
     pub headings: Vec<Heading>,
+    pub figures: Vec<Figure>,
     pub html: Option<String>,
     pub document: Option<String>,
 }
@@ -67,6 +84,8 @@ pub struct PageOut {
 #[serde(rename_all = "camelCase", default)]
 pub struct BuildOutput {
     pub typst: Option<String>,
+    /// Gezeichnete Diagramme als virtuelle Dateien für Typst (Pfad → SVG).
+    pub files: BTreeMap<String, String>,
     pub line_map: Vec<LineMapEntry>,
     pub pages: Vec<PageOut>,
     pub search_index: Option<String>,
@@ -160,6 +179,10 @@ fn run(rx: Receiver<Request>) {
                     Err(message) => ("error", message),
                 }])
             })?,
+        )?;
+        host.set(
+            "diagram",
+            Function::new(ctx.clone(), |language: String, code: String| -> String { crate::diagrams::render_json(&language, &code) })?,
         )?;
         host.set(
             "fileExists",

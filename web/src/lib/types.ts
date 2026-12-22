@@ -71,6 +71,8 @@ export interface Manifest {
     filename?: string | null;
     /** Startseite mit Titelbereich und Kapitelübersicht. */
     landing?: boolean;
+    /** Abschnittsnummern wie im PDF anzeigen. */
+    numbering?: boolean;
   };
 }
 
@@ -79,6 +81,18 @@ export interface Heading {
   id: string;
   text: string;
   line?: number | null;
+  /** Abschnittsnummer, z. B. `2.1`. */
+  number?: string | null;
+}
+
+/** Abbildung oder Tabelle mit Kennung (Ziel für Querverweise). */
+export interface FigureInfo {
+  kind: 'figure' | 'table';
+  id: string;
+  /** Bezeichnung mit Nummer, z. B. „Abbildung 3.2“. */
+  label: string;
+  caption: string;
+  line?: number | null;
 }
 
 export interface OutlineEntry {
@@ -86,6 +100,7 @@ export interface OutlineEntry {
   slug: string;
   title: string;
   headings: Heading[];
+  figures: FigureInfo[];
 }
 
 export interface Diagnostic {

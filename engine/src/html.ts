@@ -4,13 +4,20 @@ import type { RenderableTreeNode, Tag } from '@markdoc/markdoc';
 import type { ComponentDef } from './types';
 import type { LinkResolver, LinkTarget } from './links';
 import { renderTemplate } from './template';
-import { escapeHtml, isExternalUrl, isTag, resolveDocPath, textOf } from './util';
+import { escapeHtml, isExternalUrl, isTag, loneImage, resolveDocPath, textOf } from './util';
+import { diagramOf } from './diagrams';
+import { meta } from './refs';
 import { ui, type Lang } from './i18n';
 
 export interface HostApi {
   highlight?(code: string, lang: string): string | null | undefined;
   /** Setzt Typst-Code als SVG; bei Fehlern steht in `error` die Meldung. */
   typstSvg?(code: string, mode: string): { svg?: string; error?: string };
+  /**
+   * Zeichnet ein Diagramm. Ergebnis als JSON: `{ svg, width, height }` oder
+   * `{ error, line }`; `line` zählt ab 1 innerhalb des Codes.
+   */
+  diagram?(language: 'mermaid' | 'plantuml', code: string): string;
   /** Gibt es die Datei im Dokument? */
   fileExists?(path: string): boolean;
   /** Sprache der Oberfläche (`de` oder `en`) für Meldungen. */
@@ -76,7 +83,9 @@ export function renderHtml(node: RenderableTreeNode | RenderableTreeNode[], ctx:
     const anchor = id
       ? `<a class="ts-anchor" href="#${escapeHtml(id)}" aria-label="${ctx.lang === 'de' ? 'Direktlink zu diesem Abschnitt' : 'Link to this section'}" tabindex="-1"></a>`
       : '';
-    return `<${name}${attrs(node.attributes)}>${kids()}${anchor}</${name}>`;
+    const { section } = meta(node);
+    const number = section ? `<span class="ts-secno">${section}</span> ` : '';
+    return `<${name}${attrs(node.attributes)}>${number}${kids()}${anchor}</${name}>`;
   }
 
   switch (name) {
@@ -89,14 +98,16 @@ export function renderHtml(node: RenderableTreeNode | RenderableTreeNode[], ctx:
     case 'img':
       return renderImg(node, ctx);
     case 'p': {
-      const meaningful = node.children.filter((c) => !(typeof c === 'string' && !c.trim()));
-      if (meaningful.length === 1 && isTag(meaningful[0]) && meaningful[0].name === 'img') {
-        return renderFigure(meaningful[0], ctx, node.attributes);
-      }
+      const img = loneImage(node);
+      if (img) return renderFigure(node, img, ctx);
       return `<p${attrs(node.attributes)}>${kids()}</p>`;
     }
-    case 'table':
-      return `<div class="ts-table-wrap"${attrs({ 'data-line': node.attributes['data-line'] })}><table${attrs(node.attributes, ['data-line'])}>${kids()}</table></div>`;
+    case 'table': {
+      const { id, 'data-line': line, caption } = node.attributes;
+      const table = `<table${attrs(node.attributes, ['id', 'data-line', 'caption'])}>${kids()}</table>`;
+      if (!meta(node).numbered && !caption) return `<div class="ts-table-wrap"${attrs({ id, 'data-line': line })}>${table}</div>`;
+      return `<figure class="ts-figure ts-figure--table"${attrs({ id, 'data-line': line })}>${captionHtml(node, String(caption ?? ''))}<div class="ts-table-wrap">${table}</div></figure>`;
+    }
     case 'li':
       return renderListItem(node, ctx);
     case 'code':
@@ -146,11 +157,19 @@ function renderFence(node: Tag, ctx: HtmlCtx): string {
   const line = a['data-line'];
   if ((lang === 'typst' || lang === 'typ') && a.render) {
     const svg = typstSvg(code, 'markup', ctx);
-    return `<div class="ts-typst-render"${attrs({ 'data-line': line })}>${svg ?? `<pre>${escapeHtml(code)}</pre>`}</div>`;
+    return `<div class="ts-typst-render"${attrs({ id: a.id, 'data-line': line })}>${svg ?? `<pre>${escapeHtml(code)}</pre>`}</div>`;
   }
   if (lang === 'math') {
     const svg = typstSvg(code, 'math-block', ctx);
-    return `<div class="ts-math ts-math--block" role="math" aria-label="${escapeHtml(String(a.alt || code))}"${attrs({ 'data-line': line })}>${svg ?? `<pre class="ts-math__fallback">${escapeHtml(code)}</pre>`}</div>`;
+    return `<div class="ts-math ts-math--block" role="math" aria-label="${escapeHtml(String(a.alt || code))}"${attrs({ id: a.id, 'data-line': line })}>${svg ?? `<pre class="ts-math__fallback">${escapeHtml(code)}</pre>`}</div>`;
+  }
+  const diagram = diagramOf(node);
+  if (diagram) {
+    const caption = String(a.caption ?? '');
+    const width = a.width ? escapeHtml(String(a.width)) : `${Math.ceil(diagram.width)}px`;
+    const name = String(a.alt || caption || (ctx.lang === 'en' ? 'Diagram' : 'Diagramm'));
+    const svg = diagram.svg.replace('<svg ', `<svg role="img" aria-label="${escapeHtml(name)}" style="width:${width}" `);
+    return `<figure class="ts-figure ts-diagram"${attrs({ id: a.id, 'data-line': line })}><div class="ts-diagram__canvas">${svg}</div>${captionHtml(node, caption)}</figure>`;
   }
   let highlighted: string | null | undefined = null;
   try {
@@ -165,7 +184,7 @@ function renderFence(node: Tag, ctx: HtmlCtx): string {
   }</div>`;
   // Zeilennummern erzeugt die Site-Laufzeit selbst (Klasse ts-code--lines).
   const numbered = a.lines ? ' ts-code--lines' : '';
-  return `<div class="ts-code${numbered}" data-lang="${escapeHtml(lang)}"${attrs({ 'data-line': line })}>${header}<pre><code${lang ? ` class="language-${escapeHtml(lang)}"` : ''}>${body}</code></pre></div>`;
+  return `<div class="ts-code${numbered}" data-lang="${escapeHtml(lang)}"${attrs({ id: a.id, 'data-line': line })}>${header}<pre><code${lang ? ` class="language-${escapeHtml(lang)}"` : ''}>${body}</code></pre></div>`;
 }
 
 const LANG_NAMES: Record<string, string> = {
@@ -197,12 +216,17 @@ function renderImg(node: { attributes: Record<string, any> }, ctx: HtmlCtx): str
   }${width}>`;
 }
 
-function renderFigure(img: Tag, ctx: HtmlCtx, pAttrs: Record<string, unknown>): string {
-  const caption = img.attributes.title ? String(img.attributes.title) : '';
-  const imgTag = renderImg({ attributes: { ...img.attributes, title: undefined } }, ctx);
-  return `<figure class="ts-figure"${attrs({ 'data-line': pAttrs['data-line'] })}>${imgTag}${
-    caption ? `<figcaption>${escapeHtml(caption)}</figcaption>` : ''
-  }</figure>`;
+/** Beschriftung mit Nummer, z. B. „Abbildung 3.2: Architektur“. */
+function captionHtml(tag: Tag, caption: string): string {
+  const { numbered } = meta(tag);
+  if (!numbered) return caption ? `<figcaption>${escapeHtml(caption)}</figcaption>` : '';
+  return `<figcaption><span class="ts-figure__label">${escapeHtml(numbered)}</span>${caption ? ` ${escapeHtml(caption)}` : ''}</figcaption>`;
+}
+
+function renderFigure(p: Tag, img: Tag, ctx: HtmlCtx): string {
+  const { id, 'data-line': line, width } = p.attributes;
+  const imgTag = renderImg({ attributes: { ...img.attributes, width: width ?? img.attributes.width, title: undefined } }, ctx);
+  return `<figure class="ts-figure"${attrs({ id, 'data-line': line })}>${imgTag}${captionHtml(p, String(img.attributes.title ?? ''))}</figure>`;
 }
 
 /** Löst ein Verweisziel auf und meldet Seiten, Anker und Dateien, die es nicht gibt. */
@@ -226,6 +250,7 @@ function renderLink(node: Tag, inner: string, ctx: HtmlCtx): string {
   const href = String(node.attributes.href ?? '');
   const title = node.attributes.title ? ` title="${escapeHtml(String(node.attributes.title))}"` : '';
   const { kind, url, broken } = linkUrl(href, ctx);
+  if (meta(node).ref) return `<a href="${escapeHtml(url)}" class="ts-ref"${title}>${inner}</a>`;
   if (kind === 'external') {
     const ext = /^https?:/i.test(href);
     return `<a href="${escapeHtml(href)}"${title}${ext ? ' class="ts-external" target="_blank" rel="noopener noreferrer"' : ''}>${inner}</a>`;
@@ -257,6 +282,8 @@ function renderComponent(node: Tag, ctx: HtmlCtx): string {
     hasChildren: node.children.length > 0,
     // Sprache der Beschriftungen (`de` oder `en`), z. B. {{#docLang=en}}…{{/docLang=en}}
     docLang: ctx.lang,
+    // Nummer von Abbildungen und Tabellen, z. B. „Abbildung 3.2:“
+    number: meta(node).numbered,
   };
   // Formeln über den Typst-Host als SVG darstellen (gleiches Ergebnis wie im PDF).
   if (name === 'math' && typeof a.formula === 'string') {

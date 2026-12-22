@@ -19,13 +19,14 @@ import {
   TriangleAlert,
   Variable,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createElement, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { exportDocument } from '../../lib/exporting';
 import { basename, shortcut } from '../../lib/format';
 import { t } from '../../lib/i18n';
 import { navigate, routes } from '../../lib/router';
 import { useApp } from '../../lib/store';
 import { componentSnippet } from '../../editor/markdoc';
+import { diagramSnippets, tableSnippet } from '../../editor/references';
 import { insertText } from '../../editor/commands';
 import { allFiles, fileKind, getView, openFile, readyToLeave, reveal, saveAndCompile, saveNow, setPanels, useEditor } from './store';
 
@@ -194,6 +195,19 @@ function PaletteBody({
       ];
       const active = useEditor.getState().active;
       if (active && fileKind(active) === 'markdoc') {
+        for (const s of [...diagramSnippets(), tableSnippet()]) {
+          cmds.push({
+            id: `snippet-${s.id}`,
+            label: t('Element einfügen: {name}', { name: s.label }),
+            hint: s.description,
+            icon: createElement(s.icon),
+            group: t('Einfügen'),
+            run: () => {
+              const v = getView();
+              if (v) insertText(v, s.text, true);
+            },
+          });
+        }
         for (const c of components.filter((c) => !c.parents?.length)) {
           cmds.push({
             id: `el-${c.name}`,

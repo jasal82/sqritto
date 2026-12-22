@@ -2,6 +2,7 @@ import {
   AtSign,
   Bold,
   Code,
+  Hash,
   Heading1,
   Heading2,
   Heading3,
@@ -33,6 +34,7 @@ import type { EditorView } from '@codemirror/view';
 import * as cmd from '../../editor/commands';
 import { elementIcon } from '../../editor/elementIcons';
 import { componentSnippet } from '../../editor/markdoc';
+import { diagramSnippets, referenceTargets, tableSnippet, type Snippet } from '../../editor/references';
 import { api } from '../../lib/api';
 import { t } from '../../lib/i18n';
 import { toast } from '../../lib/store';
@@ -52,6 +54,69 @@ const typstSnippets = (): { label: string; description: string; icon: LucideIcon
   { label: t('Verweis'), description: t('Auf Label verweisen'), icon: AtSign, text: '@${label}' },
   { label: t('Variable'), description: t('let-Bindung'), icon: Variable, text: '#let ${name} = ${wert}' },
 ];
+
+/** Menü mit allen Abbildungen, Tabellen und Abschnitten; fügt `[](ziel)` ein. */
+function ReferenceMenu() {
+  const outline = useEditor((s) => s.result?.outline);
+  const active = useEditor((s) => s.active);
+  const targets = useMemo(() => referenceTargets(outline ?? [], active ?? ''), [outline, active]);
+  const groups = [
+    { title: t('Abbildungen'), icon: ImageIcon, list: targets.filter((r) => r.kind === 'figure') },
+    { title: t('Tabellen'), icon: Table2, list: targets.filter((r) => r.kind === 'table') },
+    { title: t('Abschnitte'), icon: Hash, list: targets.filter((r) => r.kind === 'section' || r.kind === 'page') },
+  ].filter((g) => g.list.length);
+  const numbered = groups.some((g) => g.icon !== Hash);
+  return (
+    <Menu>
+      <MenuTrigger asChild>
+        <IconButton label={t('Querverweis')}>
+          <AtSign />
+        </IconButton>
+      </MenuTrigger>
+      <MenuContent align="start" className="menu--elements">
+        {!numbered && (
+          <p className="menu__hint">
+            <RichText text={t('Abbildungen und Tabellen erscheinen hier, sobald sie eine Kennung haben, z. B. `{% #plan %}`.')} />
+          </p>
+        )}
+        {groups.map((g, i) => (
+          <div key={g.title}>
+            {(i > 0 || !numbered) && <MenuSeparator />}
+            <MenuLabel>{g.title}</MenuLabel>
+            {g.list.map((r) => (
+              <MenuItem
+                key={r.href}
+                icon={createElement(g.icon)}
+                description={r.detail || undefined}
+                onSelect={() => {
+                  const v = getView();
+                  if (v) cmd.insertText(v, `[](${r.href})`);
+                }}
+              >
+                {r.label}
+              </MenuItem>
+            ))}
+          </div>
+        ))}
+      </MenuContent>
+    </Menu>
+  );
+}
+
+function SnippetItem({ snippet }: { snippet: Snippet }) {
+  return (
+    <MenuItem
+      icon={createElement(snippet.icon)}
+      description={snippet.description}
+      onSelect={() => {
+        const v = getView();
+        if (v) cmd.insertText(v, snippet.text, true);
+      }}
+    >
+      {snippet.label}
+    </MenuItem>
+  );
+}
 
 export function Toolbar({ flavor }: { flavor: cmd.Flavor }) {
   const components = useEditor((s) => s.components);
@@ -123,6 +188,7 @@ export function Toolbar({ flavor }: { flavor: cmd.Flavor }) {
       <IconButton label={t('Link')} keys="Mod Shift K" onClick={run((v) => cmd.link(v, flavor))}>
         <Link2 />
       </IconButton>
+      {flavor === 'markdoc' && <ReferenceMenu />}
       <span className="ed-toolbar__sep" />
       <IconButton label={t('Aufzählung')} onClick={run((v) => cmd.bulletList(v, flavor))}>
         <List />
@@ -173,6 +239,15 @@ export function Toolbar({ flavor }: { flavor: cmd.Flavor }) {
           </Button>
         </MenuTrigger>
         <MenuContent align="start" className="menu--elements">
+          {flavor === 'markdoc' && (
+            <>
+              <MenuLabel>{t('Diagramme und Tabellen')}</MenuLabel>
+              {[...diagramSnippets(), tableSnippet()].map((s) => (
+                <SnippetItem key={s.id} snippet={s} />
+              ))}
+              <MenuSeparator />
+            </>
+          )}
           {flavor === 'markdoc'
             ? grouped.map(([cat, list], i) => (
                 <div key={cat}>

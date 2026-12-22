@@ -50,6 +50,28 @@ pub fn base() -> Arc<FontStore> {
     .clone()
 }
 
+/// Breite eines Textes in Geviert mit den eingebetteten Schriften Inter bzw.
+/// JetBrains Mono. Diagramme messen damit, wie groß ihre Kästen werden müssen.
+pub fn text_width(text: &str, mono: bool, bold: bool, italic: bool) -> f64 {
+    static FACES: OnceLock<Vec<Option<ttf_parser::Face<'static>>>> = OnceLock::new();
+    let faces = FACES.get_or_init(|| {
+        let load = |family: &str, style: &str| {
+            let data = assets::asset(&format!("fonts/{family}-{style}.ttf"))?;
+            ttf_parser::Face::parse(data.into_owned().leak(), 0).ok()
+        };
+        let styles = ["Regular", "Bold", "Italic", "BoldItalic"];
+        ["Inter", "JetBrainsMono"].iter().flat_map(|f| styles.map(|s| load(f, s))).collect()
+    });
+    let face = faces[mono as usize * 4 + italic as usize * 2 + bold as usize].as_ref();
+    text.chars()
+        .map(|c| {
+            let advance = face.and_then(|f| Some(f.glyph_hor_advance(f.glyph_index(c)?)? as f64 / f.units_per_em() as f64));
+            // Zeichen aus Ersatzschriften: ostasiatische und Emojis sind breit.
+            advance.unwrap_or(if c >= '\u{1100}' { 1.0 } else { 0.6 })
+        })
+        .sum()
+}
+
 /// Schriften eines Dokuments: gemeinsamer Bestand plus Ordner `fonts/`.
 pub struct DocFonts {
     base: Arc<FontStore>,

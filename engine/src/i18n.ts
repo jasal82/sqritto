@@ -39,6 +39,39 @@ export function ui(de: string, en: string): string {
   return UI === 'en' ? en : de;
 }
 
+/**
+ * Bezeichnungen für Querverweise, wortgleich mit denen von Typst, damit PDF
+ * und HTML übereinstimmen. Andere Sprachen erhalten Englisch.
+ */
+const REF_TERMS: Record<string, { figure: string; table: string; section: string }> = {
+  de: { figure: 'Abbildung', table: 'Tabelle', section: 'Abschnitt' },
+  en: { figure: 'Figure', table: 'Table', section: 'Section' },
+  fr: { figure: 'Fig.', table: 'Tableau', section: 'Chapitre' },
+  es: { figure: 'Figura', table: 'Tabla', section: 'Sección' },
+  it: { figure: 'Figura', table: 'Tabella', section: 'Sezione' },
+  nl: { figure: 'Figuur', table: 'Tabel', section: 'Hoofdstuk' },
+  pt: { figure: 'Figura', table: 'Tabela', section: 'Seção' },
+  pl: { figure: 'Rysunek', table: 'Tabela', section: 'Rozdział' },
+};
+
+function base(lang: string): string {
+  return lang.trim().toLowerCase().split(/[-_]/)[0] || 'de';
+}
+
+export function refTerm(kind: 'figure' | 'table' | 'section', lang: string): string {
+  return (REF_TERMS[base(lang)] ?? REF_TERMS.en)[kind];
+}
+
+/** Trennung zwischen Nummer und Beschriftung, wie `figure.caption` in Typst. */
+export function captionSeparator(lang: string): string {
+  return base(lang) === 'fr' ? '.\u00a0–' : ':';
+}
+
+/** Titel in Anführungszeichen für Verweise auf Abschnitte ohne Nummer. */
+export function quoted(title: string, lang: string): string {
+  return base(lang) === 'de' ? `„${title}“` : `“${title}”`;
+}
+
 const MONTHS_EN = [
   'January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December',

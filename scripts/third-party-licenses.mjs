@@ -17,15 +17,23 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const output = path.resolve(root, process.argv[2] ?? 'dist/THIRD-PARTY-LICENSES.txt');
 const LICENSE_FILE = /^(licen[cs]e|copying|notice|copyright|unlicense)([-._].*)?$/i;
 
-/** Lizenztexte im Paketordner (nur oberste Ebene). */
+const readText = (file) => fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n').trim();
+
+/** Lizenztexte im Paketordner (oberste Ebene und Ordner `LICENSES`). */
 function licenseTexts(dir) {
-  let names = [];
-  try {
-    names = fs.readdirSync(dir).filter((f) => LICENSE_FILE.test(f) && fs.statSync(path.join(dir, f)).isFile());
-  } catch {
-    return [];
-  }
-  return names.sort().map((f) => fs.readFileSync(path.join(dir, f), 'utf8').replace(/\r\n/g, '\n').trim());
+  const files = (folder, matches) => {
+    try {
+      return fs.readdirSync(folder).filter(matches).sort().map((f) => path.join(folder, f)).filter((f) => fs.statSync(f).isFile());
+    } catch {
+      return [];
+    }
+  };
+  return [...files(dir, (f) => LICENSE_FILE.test(f)), ...files(path.join(dir, 'LICENSES'), () => true)].map(readText);
+}
+
+/** Lizenzen, die dem Crate `plantuml-core` fehlen oder tiefer darin liegen. */
+function plantumlTexts(p) {
+  return [path.join(root, 'third-party/plantuml-rs-LICENSE.txt'), path.join(p.dir, 'stdlib/c4/LICENSE')].map(readText);
 }
 
 function rustPackages() {
@@ -59,7 +67,8 @@ function rustPackages() {
       license: p.license ?? 'siehe Lizenzdatei',
       url: p.repository ?? '',
       texts: licenseTexts(path.dirname(p.manifest_path)),
-    }));
+    }))
+    .map((p) => (p.crate === 'plantuml-core' ? { ...p, texts: plantumlTexts(p) } : p));
 }
 
 /**
@@ -181,6 +190,15 @@ Komponenten Dritter, die jeweils unter ihren eigenen Lizenzen stehen. Die von Ty
 mitgelieferten Schriften sind beim Paket typst-assets aufgeführt, die Icons der
 Oberfläche und der HTML5-Ausgabe beim Paket lucide-react.
 `;
+const copyleft = rust.filter((p) => /EPL|MPL/.test(p.license));
+if (copyleft.length) {
+  text += `
+Folgende Bibliotheken stehen unter der Eclipse Public License 2.0 bzw. der Mozilla
+Public License 2.0. Sie sind unverändert eingebunden; ihr Quelltext ist unter der
+genannten Adresse und auf https://crates.io kostenlos erhältlich:
+${copyleft.map((p) => `  ${p.name} (${p.license}): https://crates.io/crates/${p.crate}`).join('\n')}
+`;
+}
 text += render('Rust-Bibliotheken (Programm, Typst, Server)', rust);
 text += render('JavaScript-Bibliotheken (Oberfläche, HTML5-Site, Markdoc-Engine)', npm);
 text += render('Syntaxdefinitionen und Farbschemata der Code-Hervorhebung (über two-face)', highlighting);
