@@ -7,6 +7,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value as Json, json};
+use tungstenite::client::IntoClientRequest;
 
 use super::{ServerConfig, bind, serve};
 use crate::library::Library;
@@ -21,6 +22,8 @@ struct TestServer {
     dir: TempDir,
     _runtime: tokio::runtime::Runtime,
 }
+
+type Socket = tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>;
 
 struct Reply {
     status: u16,
@@ -114,6 +117,40 @@ impl TestServer {
         });
         rx
     }
+
+    /// WebSocket einer Oberfläche; `origin` ist die Seite, die ihn öffnet. Ein abgelehnter Aufbau
+    /// liefert den HTTP-Status.
+    fn socket(&self, client: &str, origin: &str) -> Result<Socket, u16> {
+        let url = format!("{}/events/socket?client={client}", self.base.replacen("http", "ws", 1));
+        let mut request = url.into_client_request().unwrap();
+        request.headers_mut().insert("Origin", origin.parse().unwrap());
+        match tungstenite::connect(request) {
+            Ok((socket, _)) => Ok(socket),
+            Err(tungstenite::Error::Http(r)) => Err(r.status().as_u16()),
+            Err(e) => panic!("WebSocket: {e}"),
+        }
+    }
+
+    /// Ereignisse einer Oberfläche über einen WebSocket.
+    fn socket_events(&self, client: &str) -> Receiver<Json> {
+        let mut socket = self.socket(client, self.origin()).unwrap();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            while let Ok(msg) = socket.read() {
+                if let tungstenite::Message::Text(text) = msg
+                    && tx.send(serde_json::from_str(&text).unwrap()).is_err()
+                {
+                    break;
+                }
+            }
+        });
+        rx
+    }
+
+    /// Adresse, unter der die Oberfläche geöffnet ist.
+    fn origin(&self) -> &str {
+        self.base.trim_end_matches("/api")
+    }
 }
 
 /// Wartet auf die Meldung einer Änderung an `path` und liefert ihren Absender.
@@ -198,6 +235,46 @@ fn others_learn_about_changes() {
     assert_eq!(origin_of_change(&events, "content/c.mdoc"), "a");
     s.call("POST", &s.doc_path("upload"), "a", None, &multipart("bild.png", 10));
     assert_eq!(origin_of_change(&events, "assets/bild.png"), "a");
+}
+
+#[test]
+fn socket_reports_own_and_outside_changes() {
+    let s = TestServer::start();
+    let events = s.socket_events("b");
+    s.save("a", None, "# Neu\n");
+    assert_eq!(origin_of_change(&events, PAGE), "a");
+    assert_eq!(s.call("POST", &s.doc_path("watch"), "b", None, b"").status, 200);
+    s.dir.write("ws/doc/content/extern.mdoc", "# Extern\n");
+    assert_eq!(origin_of_change(&events, "content/extern.mdoc"), Json::Null);
+}
+
+#[test]
+fn closed_socket_stops_watching() {
+    let s = TestServer::start();
+    let events = s.socket_events("b");
+    let window = s.socket("a", s.origin()).unwrap();
+    assert_eq!(s.call("POST", &s.doc_path("watch"), "a", None, b"").status, 200);
+    s.dir.write("ws/doc/content/extern.mdoc", "# Extern\n");
+    assert_eq!(origin_of_change(&events, "content/extern.mdoc"), Json::Null);
+
+    // Ohne Abmeldung getrennt (Tab geschlossen, Seite verlassen): Danach beobachtet niemand mehr
+    // das Dokument, Änderungen von außen werden also nicht länger gemeldet.
+    drop(window);
+    let silent = (0..10).any(|i| {
+        s.dir.write("ws/doc/content/extern.mdoc", format!("# Extern {i}\n"));
+        events.recv_timeout(Duration::from_secs(1)).is_err()
+    });
+    assert!(silent);
+}
+
+#[test]
+fn other_sites_cannot_listen_in() {
+    let s = TestServer::start();
+    // Der Browser schickt `Origin` immer mit und schützt WebSockets sonst nicht.
+    for origin in ["https://example.com", "http://127.0.0.1:1", "null"] {
+        assert_eq!(s.socket("x", origin).err(), Some(403), "{origin}");
+    }
+    assert!(s.socket("x", s.origin()).is_ok());
 }
 
 #[test]

@@ -27,7 +27,7 @@ Starts the local app in its own window. Starting it a second time brings the ope
 | Command | Purpose |
 | --- | --- |
 | `sqritto` | Start the local app (`--workspace <folder>`, `--port`, `--no-open`, `--browser` to use the browser instead of the app window) |
-| `sqritto serve --host 0.0.0.0 --port 8080` | Run as a server. Without `--token`, an access token is generated and printed; use `--no-auth` only behind a reverse proxy with authentication. In server mode only documents inside the workspace are accessible. If two people change the same file at the same time, nothing is overwritten: the editor shows both versions and asks which one to keep. |
+| `sqritto serve --host 0.0.0.0 --port 8080` | Run as a server. Without `--token`, an access token is generated and printed; use `--no-auth` only behind a reverse proxy with authentication. In server mode only documents inside the workspace are accessible. If two people change the same file at the same time, nothing is overwritten: the editor shows both versions and asks which one to keep. Behind a reverse proxy, forward WebSocket connections for `/api/events/socket`; without them live updates still work, but a browser can then only keep about five Sqritto tabs open at once. |
 | `sqritto build ./handbook` | Build the PDF (and the HTML ZIP) into `./handbook/dist/` |
 | `sqritto build ./handbook --pdf out.pdf --html site.zip --typst out.typ` | Produce specific outputs; exits with an error code if the document contains errors, such as missing images or invalid formulas. Links to missing pages, headings or files are reported as warnings. |
 

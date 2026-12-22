@@ -1,6 +1,5 @@
 //! REST-API für Bibliothek, Vorlagen, Übersetzung und Exporte.
 
-use std::convert::Infallible;
 use std::sync::Arc;
 
 use axum::Json;
@@ -8,16 +7,12 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
-use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
-use futures_util::Stream;
 use serde::Deserialize;
 use serde_json::{Value as Json_, json};
-use tokio_stream::StreamExt;
-use tokio_stream::wrappers::BroadcastStream;
 
-use super::{ApiError, ApiResult, AppState, Client, Event, files, gitapi, not_found};
+use super::{ApiError, ApiResult, AppState, Client, Event, events, files, gitapi, not_found};
 use crate::components;
 use crate::i18n::pick;
 use crate::library::CreateRequest;
@@ -30,7 +25,8 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/info", get(info))
         .route("/settings", get(get_settings).put(put_settings))
-        .route("/events", get(events))
+        .route("/events", get(events::stream))
+        .route("/events/socket", get(events::socket))
         .route("/fonts", get(fonts))
         .route("/components", get(builtin_components))
         .route("/format", post(format_markdoc))
@@ -116,24 +112,6 @@ async fn put_settings(State(s): State<AppState>, Json(body): Json<Json_>) -> Api
     std::fs::write(settings_path(&s), serde_json::to_string_pretty(&body)?)?;
     crate::i18n::set_ui_language(body.get("language").and_then(|l| l.as_str()).unwrap_or("system"));
     Ok(Json(body))
-}
-
-#[derive(Deserialize)]
-struct EventsQuery {
-    /// Kennung der Oberfläche; `EventSource` kann keine Kopfzeilen senden.
-    #[serde(default)]
-    client: String,
-}
-
-async fn events(State(s): State<AppState>, Query(q): Query<EventsQuery>) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
-    let rx = s.events.subscribe();
-    let guard = super::ClientGuard::new(s.inner.clone(), q.client);
-    let stream = BroadcastStream::new(rx).filter_map(move |ev| {
-        let _connected = &guard;
-        let ev: Event = ev.ok()?;
-        Some(Ok(SseEvent::default().data(serde_json::to_string(&ev).unwrap_or_default())))
-    });
-    Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
 async fn fonts() -> ApiResult<Json<Vec<String>>> {

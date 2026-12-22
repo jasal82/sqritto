@@ -1,6 +1,7 @@
 //! HTTP-Server: REST-API, HTML-Vorschau, eingebettete Web-Oberfläche.
 
 mod api;
+mod events;
 mod files;
 mod gitapi;
 mod preview;

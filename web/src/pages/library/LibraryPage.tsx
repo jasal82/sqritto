@@ -91,7 +91,7 @@ export function LibraryPage() {
   }, [load]);
 
   useServerEvents((e) => {
-    if (e.type === 'library-changed') void load();
+    if (e.type === 'library-changed' || e.type === 'reconnected') void load();
   });
 
   useEffect(() => {

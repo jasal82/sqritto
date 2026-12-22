@@ -5052,6 +5052,7 @@ dependencies = [
  "tracing-subscriber",
  "trash",
  "ttf-parser",
+ "tungstenite",
  "two-face",
  "typst",
  "typst-ide",
